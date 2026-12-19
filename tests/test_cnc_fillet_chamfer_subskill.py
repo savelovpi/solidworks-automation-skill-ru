@@ -17,7 +17,6 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import cnc_strategy as strategy  # noqa: E402
 import advanced_fillet_strategy as advanced  # noqa: E402
-import hold_line_bridge as hold_bridge  # noqa: E402
 
 
 def test_default_parameters_pass_and_keep_dowels_clear_of_center_slot() -> None:
@@ -346,21 +345,8 @@ def test_face_and_full_round_contracts_reject_invalid_envelopes() -> None:
         )
 
 
-def test_hold_line_surface_combo_and_width_width_contracts() -> None:
-    """Reject inconsistent counts, surface types and dimensions."""
-    hold = advanced.validate_hold_line_spec(
-        advanced.HoldLineFilletSpec(radius=4.0, hold_line_count=1),
-        clearance_mm=16.0,
-        available_hold_lines=1,
-    )
-    assert hold["hold_line_count"] == 1
-    with pytest.raises(ValueError, match="count"):
-        advanced.validate_hold_line_spec(
-            advanced.HoldLineFilletSpec(hold_line_count=2),
-            clearance_mm=16.0,
-            available_hold_lines=1,
-        )
-
+def test_surface_combo_and_width_width_contracts() -> None:
+    """Reject inconsistent surface types and dimensions."""
     surface = advanced.validate_surface_combination_spec(
         advanced.SurfaceCombinationSpec(radius=3.0),
         clearance_mm=15.0,
@@ -384,38 +370,6 @@ def test_hold_line_surface_combo_and_width_width_contracts() -> None:
             advanced.WidthWidthChamferSpec(width1=15.0, width2=4.0),
             adjacent_clearances_mm=(15.0, 16.0),
         )
-
-
-def test_hold_line_multilanguage_probe_is_safe_by_default(monkeypatch) -> None:
-    """Block known failing revisions by default and preserve diagnostic evidence."""
-    monkeypatch.delenv(hold_bridge.UNSAFE_HOLD_LINE_ENV, raising=False)
-
-    with pytest.raises(hold_bridge.HoldLineBridgeError) as caught:
-        hold_bridge.create_hold_line_via_native_addin(object(), "fixture.SLDPRT")
-
-    evidence = caught.value.evidence
-    assert evidence["status"] == "blocked"
-    assert evidence["reason"] == "known_server_fault"
-    assert evidence["failure_boundary"].endswith("ISetHoldLines")
-    assert any("C#" in backend for backend in evidence["tested_backends"])
-    assert any("native C++" in backend for backend in evidence["tested_backends"])
-    assert evidence["unsafe_opt_in"].endswith("=1")
-    hold_bridge._require_unsafe_probe(
-        "native-cpp-swb", False, solidworks_revision="33.5.0"
-    )
-
-
-def test_native_hold_line_bridge_has_one_in_process_responsibility() -> None:
-    """Keep native writes limited to the UI callback without add-in registration."""
-    source = (
-        SCRIPT_DIR / "native" / "NativeHoldLineAddin.cpp"
-    ).read_text(encoding="utf-8")
-
-    assert "ISetHoldLines" in source
-    assert "SetTimer" in source
-    assert "DllRegisterServer" not in source
-    assert "RegCreateKey" not in source
-    assert "CreateFeature(" not in source
 
 
 def test_open_source_complex_regression_contract_is_reproducible() -> None:
@@ -475,17 +429,46 @@ def test_advanced_capability_report_never_equates_interface_with_verification() 
     assert blocked["capabilities"]["full_round"]["status"] == "blocked"
 
 
-def test_setback_distance_array_is_explicit_double_safearray() -> None:
-    """Require an explicit double SAFEARRAY for setback distances."""
+@pytest.fixture(scope="module")
+def verifier():
+    """Load the verifier without opening a native session."""
     spec = importlib.util.spec_from_file_location(
-        "advanced_fillet_verifier_for_array_test",
+        "advanced_fillet_verifier_for_tests",
         SCRIPT_DIR / "verify_advanced_fillets.py",
     )
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
 
-    value = module._double_array([0.001, 0.002, 0.003])
+    return module
 
-    assert value.varianttype == module.pythoncom.VT_ARRAY | module.pythoncom.VT_R8
+
+def test_verifier_modes_match_supported_features(verifier, monkeypatch) -> None:
+    modes = ("variable", "face", "surface_combo", "full_round", "setback", "width_width_chamfer")
+    assert tuple(advanced.REQUIRED_INTERFACES) == modes
+    assert tuple(verifier.BUILDERS) == modes
+    monkeypatch.setattr(sys, "argv", ["verify_advanced_fillets.py"])
+    args = verifier.parse_args()
+    assert tuple(args.modes) == modes
+    assert not args.verify_solidworks
+    assert set(vars(args)) == {"typelib", "version", "modes", "verify_solidworks", "output_dir"}
+
+
+def test_face_round_and_chamfer_require_distinct_evidence(verifier) -> None:
+    face = {"definition_available": True, "Type": verifier.SW_SIMPLE_FACE}
+    assert verifier._evidence_passes("face", face)
+    assert not verifier._evidence_passes("full_round", face)
+    assert not verifier._evidence_passes("surface_combo", face)
+    assert verifier._evidence_passes("surface_combo", {**face, "CurvatureContinuous": True})
+    assert verifier._evidence_passes("full_round", {**face, "Type": verifier.SW_SIMPLE_FULL_ROUND})
+    chamfer = {"definition_available": True, "Type": verifier.SW_CHAMFER_DISTANCE_DISTANCE}
+    assert not verifier._evidence_passes("width_width_chamfer", chamfer)
+    assert verifier._evidence_passes("width_width_chamfer", {**chamfer, "edge_distances_mm": [2, 4]})
+
+
+def test_setback_distance_array_is_explicit_double_safearray(verifier) -> None:
+    """Require an explicit double SAFEARRAY for setback distances."""
+    value = verifier._double_array([0.001, 0.002, 0.003])
+
+    assert value.varianttype == verifier.pythoncom.VT_ARRAY | verifier.pythoncom.VT_R8
     assert tuple(value.value) == pytest.approx((0.001, 0.002, 0.003))

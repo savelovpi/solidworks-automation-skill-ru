@@ -3,6 +3,10 @@
 The local ledger and its key share a trust boundary. Protect the directory
 with OS permissions. A terminal prompt cannot distinguish a person from
 other software running as that same OS user.
+
+Keep request metadata for 72 hours after a decision or unanswered expiry.
+Keep one-time grants for 72 hours after use or unused expiry. Maintenance
+runs under the ledger lock at startup and on each public operation.
 """
 from __future__ import annotations
 
@@ -12,15 +16,19 @@ import json
 import os
 import re
 import secrets
+import stat
+import tempfile
 import time
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 from typing import Any
 
-from policy import Effect, canonical_digest, classify, targets
+from policy import Effect, canonical_digest, classify, requires_approval, targets
 
 DEFAULT_CALL_TTL_SECONDS = 15 * 60
+RETENTION_SECONDS = 3 * 24 * 60 * 60
+_REDACTED = "[arguments removed]"
 MAX_APPROVAL_ARGUMENT_BYTES = 64 * 1024
 MAX_APPROVAL_REQUEST_RECORDS = 1000
 MAX_APPROVAL_GRANT_RECORDS = 1000
@@ -40,10 +48,54 @@ class ApprovalError(RuntimeError):
     """Invalid, expired, or used approval record."""
 
 
+def _is_plain(path: Path, *, directory: bool = False) -> bool:
+    """Never process aliases, special files, junctions or other reparse points."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    if directory:
+        return stat.S_ISDIR(info.st_mode)
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+
+
+def _timestamp(value: Any) -> bool:
+    return type(value) in (float, int) and 0 <= value < float("inf")
+
+
+def _call_record(path: Path, record: Any) -> bool:
+    return (
+        isinstance(record, dict)
+        and record.get("kind") == "call"
+        and record.get("id") == path.stem
+        and _REQUEST_ID.fullmatch(path.stem) is not None
+        and path.suffix == ".json"
+        and isinstance(record.get("tool"), str) and bool(record["tool"])
+        and isinstance(record.get("digest"), str)
+        and re.fullmatch(r"[a-f0-9]{64}", record["digest"]) is not None
+        and _timestamp(record.get("expires_at"))
+    )
+
+
+def _display_matches(record: dict[str, Any]) -> bool:
+    try:
+        arguments = json.loads(record["summary"])
+        return (
+            isinstance(arguments, dict)
+            and record["digest"] == canonical_digest(record["tool"], arguments)
+            and record.get("targets") == targets(arguments)
+        )
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return False
+
+
 def _locked(method):
     @wraps(method)
     def wrapper(self, *args, **kwargs):
         with self._lock():
+            self._maintain_locked()
             return method(self, *args, **kwargs)
     return wrapper
 
@@ -56,10 +108,19 @@ class ApprovalLedger:
         self.grants_dir = self.root / "grants"
         for path in (self.root, self.requests_dir, self.grants_dir):
             path.mkdir(parents=True, exist_ok=True)
+            if not _is_plain(path, directory=True):
+                raise ApprovalError("Approval directories must be ordinary directories.")
+        with self._lock():
+            self._maintain_locked()
 
     @contextmanager
     def _lock(self):
-        with (self.root / '.lock').open('a+b') as handle:
+        if not all(_is_plain(p, directory=True) for p in (self.root, self.requests_dir, self.grants_dir)):
+            raise ApprovalError("Unsafe approval directory.")
+        lock_path = self.root / ".lock"
+        if os.path.lexists(lock_path) and not _is_plain(lock_path):
+            raise ApprovalError("Unsafe approval lock.")
+        with lock_path.open("a+b") as handle:
             handle.seek(0, os.SEEK_END)
             if handle.tell() == 0:
                 handle.write(b'\0')
@@ -90,17 +151,93 @@ class ApprovalLedger:
 
     def _secret(self) -> bytes:
         path = self.root / "secret.key"
-        if not path.exists():
-            path.write_bytes(secrets.token_bytes(32))
+        if not os.path.lexists(path):
+            with path.open("xb") as handle:
+                handle.write(secrets.token_bytes(32))
             try:
                 path.chmod(0o600)
             except OSError:  # pragma: no cover - inherited Windows ACL
                 pass
+        if not _is_plain(path):
+            raise ApprovalError("Unsafe approval key.")
         return path.read_bytes()
 
-    def _sign(self, body: dict[str, Any]) -> str:
+    @staticmethod
+    def _sign(body: dict[str, Any], key: bytes) -> str:
         payload = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        return hmac.new(self._secret(), payload, hashlib.sha256).hexdigest()
+        return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+    def _records(self, directory: Path):
+        """Read only ledger-shaped call records. Leave unrelated files untouched."""
+        for path in sorted(directory.glob("*.json")):
+            if not _REQUEST_ID.fullmatch(path.stem) or path.suffix != ".json":
+                continue
+            try:
+                record = self._read(path)
+            except (ApprovalError, OSError, ValueError, RecursionError):
+                continue
+            if _call_record(path, record):
+                yield path, record
+
+    def _signed_calls(self):
+        # A read or retention pass must never generate a replacement signing key.
+        if not _is_plain(self.root / "secret.key"):
+            return
+        key = (self.root / "secret.key").read_bytes()
+        for path, grant in self._records(self.grants_dir):
+            signature = grant.get("signature")
+            if not isinstance(signature, str) or not re.fullmatch(r"[0-9a-f]{64}", signature):
+                continue
+            if (grant.get("max_uses") != 1 or grant.get("used") not in (0, 1)
+                    or not _timestamp(grant.get("issued_at", 0))
+                    or (grant["used"] and not _timestamp(grant.get("used_at")))):
+                continue
+            try:
+                valid = hmac.compare_digest(self._sign(_unsigned(grant), key), signature)
+            except (TypeError, ValueError, RecursionError):
+                continue
+            if valid:
+                yield path, grant
+
+    def _maintain_locked(self) -> None:
+        """Expire open requests and prune only validated, terminal call records."""
+        now = time.time()
+        cutoff = now - RETENTION_SECONDS
+        for path, record in self._records(self.requests_dir):
+            state = record.get("status")
+            created = record.get("created_at")
+            if (not _timestamp(created) or record["expires_at"] < created
+                    or record.get("effect") not in ("write", "destructive", "disclose")):
+                continue
+            if state in ("approved", "denied"):
+                terminal = record.get("decided_at")
+            elif state in ("pending", "expired") and record["expires_at"] <= now:
+                terminal = record["expires_at"]
+            else:
+                continue
+            if not _timestamp(terminal) or terminal < created:
+                continue
+            redacted = record.get("summary") == _REDACTED and record.get("targets") == []
+            if (redacted and state == "pending") or (not redacted and not _display_matches(record)):
+                continue
+            if terminal <= cutoff:
+                if _is_plain(path):
+                    path.unlink()
+            elif not redacted or state == "pending":
+                if state == "pending":
+                    record["status"] = "expired"
+                record.update(summary=_REDACTED, targets=[])
+                self._write(path, record)
+
+        for path, grant in self._signed_calls():
+            # Legacy grants have no issued_at but include a signed expiry.
+            terminal = grant["used_at"] if grant["used"] else grant["expires_at"]
+            if terminal <= cutoff:
+                if _is_plain(path):
+                    path.unlink()
+            elif grant.get("targets"):
+                grant["targets"] = []
+                self._write(path, self._sign_record(grant))
 
     @_locked
     def request(self, tool: str, arguments: Any, effect: str, *, subject: str | None = None) -> dict[str, Any]:
@@ -108,7 +245,7 @@ class ApprovalLedger:
         if len(summary.encode('utf-8')) > MAX_APPROVAL_ARGUMENT_BYTES:
             raise ApprovalError('Request too large for full approval display.')
         digest = canonical_digest(tool, arguments)
-        for existing in self.pending():
+        for existing in self._pending_locked():
             if existing["tool"] == tool and existing["digest"] == digest and existing.get("subject") == subject:
                 return existing
         if sum(1 for _ in self.requests_dir.glob("*.json")) >= MAX_APPROVAL_REQUEST_RECORDS:
@@ -116,7 +253,7 @@ class ApprovalLedger:
         request_id = None
         for _ in range(32):
             candidate = secrets.token_hex(4)
-            if not (self.requests_dir / f"{candidate}.json").exists() and not (self.grants_dir / f"{candidate}.json").exists():
+            if not any(os.path.lexists(folder / f"{candidate}.json") for folder in (self.requests_dir, self.grants_dir)):
                 request_id = candidate
                 break
         if request_id is None:
@@ -130,7 +267,7 @@ class ApprovalLedger:
             "effect": effect,
             "digest": digest,
             "summary": summary,
-            "targets": targets(arguments),
+            "targets": targets(json.loads(summary)),
             "created_at": now,
             "expires_at": now + DEFAULT_CALL_TTL_SECONDS,
             "status": "pending",
@@ -138,19 +275,21 @@ class ApprovalLedger:
         self._write(self.requests_dir / f"{record['id']}.json", record)
         return record
 
+    @_locked
     def pending(self) -> list[dict[str, Any]]:
-        now = time.time()
-        items = []
-        for path in sorted(self.requests_dir.glob("*.json")):
-            record = self._read(path)
-            if record.get("status") == "pending" and record.get("expires_at", 0) > now:
-                items.append(record)
-        return items
+        return self._pending_locked()
 
+    def _pending_locked(self) -> list[dict[str, Any]]:
+        now = time.time()
+        return [record for _, record in self._records(self.requests_dir)
+                if record.get("status") == "pending" and record["expires_at"] > now
+                and _display_matches(record)]
+
+    @_locked
     def decisions(self, limit: int = 20) -> list[dict[str, Any]]:
-        items = [self._read(path) for path in self.requests_dir.glob("*.json")]
-        decided = [item for item in items if item.get("status") in {"approved", "denied"}]
-        decided.sort(key=lambda item: item.get("decided_at") or 0, reverse=True)
+        decided = [item for _, item in self._records(self.requests_dir)
+                   if item.get("status") in ("approved", "denied") and _timestamp(item.get("decided_at"))]
+        decided.sort(key=lambda item: item["decided_at"], reverse=True)
         return decided[:limit]
 
     def _request_path(self, request_id: str) -> Path:
@@ -158,56 +297,62 @@ class ApprovalLedger:
             raise ApprovalError(f"Invalid request ID: {request_id!r}")
         return self.requests_dir / f"{request_id}.json"
 
+    @_locked
     def request_record(self, request_id: str) -> dict[str, Any]:
-        return self._read(self._request_path(request_id))
+        return self._request_record_locked(request_id)
+
+    def _request_record_locked(self, request_id: str) -> dict[str, Any]:
+        path = self._request_path(request_id)
+        record = self._read(path)
+        if not _call_record(path, record):
+            raise ApprovalError(f"Invalid approval record: {path.name}")
+        return record
 
     @_locked
     def approve(self, request_id: str, ttl_seconds: int | None = None, *,
                 expected_record: dict[str, Any] | None = None) -> dict[str, Any]:
-        record = self.request_record(request_id)
-        if expected_record is not None and record != expected_record:
-            raise ApprovalError(f"Request {request_id} changed after display.")
-        try:
-            displayed_arguments = json.loads(record["summary"])
-            matches_display = (
-                record["digest"] == canonical_digest(record["tool"], displayed_arguments)
-                and record.get("targets", []) == targets(displayed_arguments)
-            )
-        except (KeyError, TypeError, ValueError):
-            matches_display = False
-        if not matches_display:
-            raise ApprovalError(f"Request {request_id} does not match the displayed arguments.")
-        effect, _ = classify(record["tool"], displayed_arguments.get("arguments", displayed_arguments))
-        if effect not in (Effect.WRITE, Effect.DESTRUCTIVE) or record.get("effect") != effect.value:
-            raise ApprovalError(f"Request {request_id} effect differs from policy.")
+        record = self._request_record_locked(request_id)
         if record.get("status") != "pending":
             raise ApprovalError(f"Request {request_id} status is {record.get('status')}. Cannot approve.")
+        if expected_record is not None and record != expected_record:
+            raise ApprovalError(f"Request {request_id} changed after display.")
+        if not _display_matches(record):
+            raise ApprovalError(f"Request {request_id} does not match the displayed arguments.")
+        displayed_arguments = json.loads(record["summary"])
+        effect, _ = classify(record["tool"], displayed_arguments.get("arguments", displayed_arguments))
+        if not requires_approval(effect) or record.get("effect") != effect.value:
+            raise ApprovalError(f"Request {request_id} effect differs from policy.")
         if record.get("expires_at", 0) <= time.time():
             raise ApprovalError(f"Request {request_id} expired. Retry the tool to create another request.")
         if sum(1 for _ in self.grants_dir.glob("*.json")) >= MAX_APPROVAL_GRANT_RECORDS:
             raise ApprovalError("Grant limit reached. Archive old records securely before retrying.")
-        record.update({"status": "approved", "decided_at": time.time()})
-        self._write(self.requests_dir / f"{request_id}.json", record)
-
+        if os.path.lexists(self.grants_dir / f"{request_id}.json"):
+            raise ApprovalError("A grant file already exists for this request.")
+        now = time.time()
         body = {
             "kind": "call",
             "id": request_id,
             "tool": record["tool"],
             "subject": record.get("subject"),
             "digest": record["digest"],
-            "targets": record.get("targets", []),
-            "expires_at": time.time() + (ttl_seconds or DEFAULT_CALL_TTL_SECONDS),
+            "issued_at": now,
+            "expires_at": now + (ttl_seconds or DEFAULT_CALL_TTL_SECONDS),
             "max_uses": 1,
             "used": 0,
         }
-        return self._issue(body)
+        grant = self._sign_record(body)
+        record.update(status="approved", decided_at=now, summary=_REDACTED, targets=[])
+        self._write(self.requests_dir / f"{request_id}.json", record)
+        return self._write(self.grants_dir / f"{request_id}.json", grant)
 
     @_locked
     def deny(self, request_id: str) -> dict[str, Any]:
-        record = self.request_record(request_id)
+        record = self._request_record_locked(request_id)
         if record.get("status") != "pending":
             raise ApprovalError(f"Request {request_id} status is {record.get('status')}. Cannot deny.")
-        record.update({"status": "denied", "decided_at": time.time()})
+        if not _display_matches(record):
+            raise ApprovalError(f"Request {request_id} does not match the displayed arguments.")
+        record.update(status="denied", decided_at=time.time(), summary=_REDACTED, targets=[])
         return self._write(self.requests_dir / f"{request_id}.json", record)
 
     @_locked
@@ -257,17 +402,8 @@ class ApprovalLedger:
 
     def _grants(self) -> list[dict[str, Any]]:
         now = time.time()
-        valid = []
-        for path in sorted(self.grants_dir.glob("*.json")):
-            grant = self._read(path)
-            if grant.get("expires_at", 0) <= now:
-                continue
-            if grant.get("max_uses") is not None and grant.get("used", 0) >= grant["max_uses"]:
-                continue
-            if not hmac.compare_digest(self._sign(_unsigned(grant)), grant.get("signature", "")):
-                continue
-            valid.append(grant)
-        return valid
+        return [grant for _, grant in self._signed_calls()
+                if grant["expires_at"] > now and not grant["used"]]
 
     def _consume(self, grant: dict[str, Any]) -> None:
         grant["used"] = grant.get("used", 0) + 1
@@ -281,19 +417,28 @@ class ApprovalLedger:
 
     def _sign_record(self, body: dict[str, Any]) -> dict[str, Any]:
         record = dict(body)
-        record["signature"] = self._sign(_unsigned(record))
+        record["signature"] = self._sign(_unsigned(record), self._secret())
         return record
 
     @staticmethod
     def _write(path: Path, record: dict[str, Any]) -> dict[str, Any]:
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        if os.path.lexists(path) and not _is_plain(path):
+            raise ApprovalError(f"Unsafe approval record: {path.name}")
+        fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(record, handle, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
         return record
 
     @staticmethod
     def _read(path: Path) -> dict[str, Any]:
         try:
+            if not _is_plain(path):
+                raise ApprovalError(f"Missing approval record: {path.name}")
             return json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError as exc:
             raise ApprovalError(f"Missing approval record: {path.name}") from exc

@@ -10,11 +10,11 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from .cad_installation import discover_installation
+    from .cad_installation import discover_installation, library_file
     from .sw_capability_probe import _find_typelib, _type_names, TYPELIB_PATTERNS
     from .sw_preflight import import_com_dependencies, missing_com_dependencies
 except ImportError:
-    from cad_installation import discover_installation
+    from cad_installation import discover_installation, library_file
     from sw_capability_probe import _find_typelib, _type_names, TYPELIB_PATTERNS
     from sw_preflight import import_com_dependencies, missing_com_dependencies
 
@@ -85,11 +85,11 @@ def probe_solidworks_routing() -> dict[str, Any]:
             interfaces = sorted(ROUTING_INTERFACES.intersection(names))
         except Exception as exc:
             error = str(exc)
-    install_dir = Path(str(installation.get("executable") or "")).parent
+    executable = installation.get("executable")
     files = [
         str(path)
         for name in ("SWRoutingLib.tlb", "SolidWorks.Interop.SWRoutingLib.dll", "sldroutingdveu.dll")
-        if (path := install_dir / name).is_file()
+        if executable and (path := library_file(Path(executable).parent / name))
     ]
     addins = _native_addin_registration()
     ready = bool(

@@ -5,6 +5,8 @@ from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from scripts import trusted_windows_tools as tools
+
 # @brief Permit the largest valid specification on stdin while bounding local subprocess request size.
 MAX_NATIVE_REQUEST_BYTES = 1024 * 1024
 
@@ -65,10 +67,43 @@ class DeleteInput(Target):
     feature_name: str = Field(default='ReviewedBodyExclusion',pattern=r'^[A-Za-z][A-Za-z0-9_]*$')
 
 
+def _interop_root(process_id: int) -> Path:
+    """Load both interop assemblies from the running host's installation only."""
+    from scripts.sw_api_lookup import _process_executable
+
+    install = tools.trusted_file(_process_executable(process_id)).parent
+    for root in (install / "api" / "redist", install):
+        try:
+            tools.trusted_file(root / "SolidWorks.Interop.sldworks.dll")
+            tools.trusted_file(root / "SolidWorks.Interop.swconst.dll")
+        except FileNotFoundError:
+            continue
+        return root
+    raise FileNotFoundError("The running SOLIDWORKS installation lacks the required interop assemblies.")
+
+
+def _run_bridge(request: str, process_id: int, *, timeout: int = 240) -> subprocess.CompletedProcess:
+    """Run the bundled bridge once under the Windows PowerShell execution policy."""
+    if len(request.encode("utf-8")) > MAX_NATIVE_REQUEST_BYTES:
+        raise ValueError("Native request exceeds 1 MiB")
+    try:
+        powershell = tools.windows_powershell()
+        bridge = tools.trusted_file(Path(__file__).with_suffix(".ps1"))
+        tools.trusted_file(bridge.with_suffix(".cs"))
+        interop = _interop_root(process_id)
+        return subprocess.run(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-File", str(bridge), "-InteropRoot", str(interop)],
+            cwd=str(powershell.parent), env=tools.tool_environment(powershell), shell=False,
+            input=request, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except OSError as exc:
+        raise RuntimeError(f"Cannot launch the native bridge with trusted local files: {exc}") from exc
+
+
 def invoke_native(sw, target, action, **values):
     """Use fixed operations under the MCP host lock. Do not accept scripts or method names."""
     from scripts.sw_connect import get_com_member as get
-    from scripts.cad_installation import discover_installation
     expected=Path(target)
     if not expected.is_absolute(): raise ValueError('Absolute document path required')
     model=get(sw,'ActiveDoc')
@@ -77,14 +112,13 @@ def invoke_native(sw, target, action, **values):
     if action in {"build", "exclude", "replace"} and not values.get("dry_run"):
         if get(model, "IsOpenedReadOnly") != 0:
             raise ValueError("Cannot modify a read-only document.")
-    install=Path(discover_installation('solidworks')['executable']).parent
-    interop=next((p for p in [install/'api/redist',install] if (p/'SolidWorks.Interop.sldworks.dll').is_file()),None)
-    if not interop: raise FileNotFoundError('Installed SOLIDWORKS PIA not found')
-    payload=dict(process_id=int(get(sw,'GetProcessID')),source=str(expected),action=action,**values)
-    request=json.dumps(payload,ensure_ascii=False,allow_nan=False)
-    if len(request.encode('utf-8'))>MAX_NATIVE_REQUEST_BYTES: raise ValueError('Native request exceeds 1 MiB')
-    proc=subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',str(Path(__file__).with_suffix('.ps1')),'-InteropRoot',str(interop)],input=request,capture_output=True,encoding='utf-8',errors='replace',timeout=240,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    if proc.returncode: raise RuntimeError(proc.stderr.strip() or proc.stdout.strip())
+    process_id = int(get(sw, "GetProcessID"))
+    payload = dict(process_id=process_id, source=str(expected), action=action, **values)
+    request = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    proc = _run_bridge(request, process_id)
+    if proc.returncode:
+        reason = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+        raise RuntimeError(f"Windows PowerShell blocked or failed to run the native bridge: {reason}")
     return json.loads(proc.stdout.lstrip('\ufeff'))
 
 

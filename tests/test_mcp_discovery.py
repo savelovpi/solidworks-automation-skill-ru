@@ -603,3 +603,41 @@ def test_cli_lists_pending_and_refuses_non_interactive_approval(tmp_path):
     assert "Refused" in refused.stderr
     assert len(gate.ledger.pending()) == 1
     assert not list((tmp_path / "approvals" / "grants").glob("*.json"))
+
+
+@pytest.mark.parametrize("mode", ["search", "full"])
+def test_stdio_content_consent_and_no_resource_shortcut(tmp_path, mode):
+    from artifact_access import ArtifactAccess
+
+    file = tmp_path / "delivery.csv"
+    file.write_bytes(b"synthetic component")
+    ref = ArtifactAccess.for_project(tmp_path).publish({"output_path": str(file)})[0]
+    spec = tmp_path / "spec.json"
+    spec.write_text('{"part_name":"private project"}')
+    env = _stdio_env(tmp_path, mode)
+    env["SW_MCP_APPROVAL"] = "off"
+
+    async def handler(session):
+        async def call(name, **params):
+            if mode == "search":
+                return await session.call_tool("sw_call_tool", {"name": name, "arguments": {"params": params}})
+            return await session.call_tool(name, {"params": params})
+
+        assert not (await session.list_resource_templates()).resourceTemplates
+        validation = await call("design_spec_validate", spec_path=str(spec))
+        assert not validation.isError and "private project" not in validation.content[0].text
+        assert json.loads(validation.content[0].text)["errors_count"] > 0
+        tool = "solidworks_read_artifact"
+        args = {"artifact_id": ref["artifact_id"]}
+        summary = await call(tool, **args)
+        assert not summary.isError and "data" not in json.loads(summary.content[0].text)
+        blocked = await call(tool, **args, as_preview=False)
+        assert blocked.isError and "Human approval" in blocked.content[0].text
+        ledger = ApprovalLedger(env["SW_MCP_APPROVAL_DIR"])
+        ledger.approve(ledger.pending()[0]["id"])
+        accepted = await call(tool, **args, as_preview=False)
+        assert not accepted.isError
+        assert base64.b64decode(json.loads(accepted.content[0].text)["data"]) == file.read_bytes()
+        assert (await call(tool, **args, as_preview=False)).isError
+
+    asyncio.run(_with_session(env, handler))

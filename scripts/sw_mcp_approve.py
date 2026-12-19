@@ -65,7 +65,9 @@ def _confirm(prompt: str) -> bool:
 def _show_request(ledger: ApprovalLedger, request_id: str) -> dict:
     record = ledger.request_record(request_id)
     print(f"Tool: {record['tool']}  Effect: {record['effect']}  Request: {request_id}")
-    print(f"Arguments: {record['summary']}")
+    if record.get("effect") == "disclose":
+        print("The MCP client can forward this file content to an AI service.")
+    print(f"Arguments: {record.get('summary', '[removed after decision]')}")
     if record.get("targets"):
         print(f"Targets: {', '.join(record['targets'])}")
     return record
@@ -75,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    parser = argparse.ArgumentParser(description="Review SOLIDWORKS MCP write operations")
+    parser = argparse.ArgumentParser(description="Review SOLIDWORKS MCP edits and file disclosures")
     parser.add_argument("--dir", default=None, help="Ledger directory (defaults to SW_MCP_APPROVAL_DIR)")
     sub = parser.add_subparsers(dest="command")
 

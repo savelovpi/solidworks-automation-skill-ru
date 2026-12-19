@@ -1,7 +1,6 @@
 """SOLIDWORKS BOM inventory and Pack and Go delivery tools."""
 from __future__ import annotations
 
-import csv
 import ctypes
 import hashlib
 import json
@@ -17,11 +16,15 @@ from win32com.client import gencache
 
 try:
     from .sw_connect import get_com_member, get_sw_version, _LaunchGuard, SolidWorksConnectionError, close_owned_solidworks
+    from .trusted_windows_tools import trusted_file
+    from .sw_csv import existing_csv_target, write_spreadsheet_csv
     from .sw_process import solidworks_processes
     from .sw_document_data import read_custom_property
     from .sw_preflight import import_com_dependencies
 except ImportError:
     from sw_connect import get_com_member, get_sw_version, _LaunchGuard, SolidWorksConnectionError, close_owned_solidworks
+    from trusted_windows_tools import trusted_file
+    from sw_csv import existing_csv_target, write_spreadsheet_csv
     from sw_process import solidworks_processes
     from sw_document_data import read_custom_property
     from sw_preflight import import_com_dependencies
@@ -113,20 +116,15 @@ def export_assembly_bom_csv(
     overwrite: bool = False,
 ) -> dict[str, Any]:
     """Export a UTF-8 BOM CSV with file-size and SHA-256 evidence."""
-    target = Path(os.path.expandvars(str(output_path))).expanduser().resolve()
-    if target.exists() and not overwrite:
-        raise FileExistsError(f"BOM file already exists and overwrite was not authorized: {target}")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    before = _file_signature(target)
+    target = Path(os.path.expandvars(str(output_path))).expanduser().absolute()
+    existing = existing_csv_target(target, overwrite=overwrite)
+    before = (existing.st_size, existing.st_mtime_ns) if existing else None
     rows = collect_assembly_bom(model, include_excluded=include_excluded)
     headers = [
         "item", "part_number", "description", "material", "quantity",
         "file", "configuration", "component", "excluded_from_bom",
     ]
-    with target.open("w", newline="", encoding="utf-8-sig") as stream:
-        writer = csv.DictWriter(stream, fieldnames=headers)
-        writer.writeheader()
-        writer.writerows(rows)
+    write_spreadsheet_csv(target, headers, rows, replace=existing)
     after = _file_signature(target)
     produced = after is not None and after != before
     return {
@@ -1076,14 +1074,15 @@ def _comtypes_pack_and_go(
         "flatten": flatten,
         "dependencies": dependencies,
     }
-    worker_script = Path(__file__).resolve().parent / "sw_delivery_comtypes_worker.py"
+    worker_script = trusted_file(Path(__file__).absolute().with_name("sw_delivery_comtypes_worker.py"))
+    interpreter = trusted_file(Path(sys.executable))
     try:
         completed = subprocess.run(
-            [sys.executable, str(worker_script)],
+            [str(interpreter), str(worker_script)],
             input=json.dumps(payload, ensure_ascii=True),
             capture_output=True, text=True, encoding="utf-8",
             env=worker_env,
-            timeout=120, cwd=str(Path(__file__).resolve().parent.parent),
+            timeout=120, cwd=str(worker_script.parent.parent),
         )
     except subprocess.TimeoutExpired as error:
         raise SolidWorksConnectionError("SW_PACK_AND_GO_TIMEOUT", "pack_and_go", "The fallback timed out. Check SOLIDWORKS output manually before proceeding. Do not retry or overwrite automatically.") from error

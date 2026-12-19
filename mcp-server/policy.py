@@ -12,6 +12,7 @@ class Effect(str, Enum):
     """Effects on CAD models, files and external processes."""
 
     READ = "read"
+    DISCLOSE = "disclose"
     WRITE = "write"
     DESTRUCTIVE = "destructive"
     UNKNOWN = "unknown"
@@ -137,6 +138,10 @@ def classify(tool_name: str, arguments: Any = None) -> tuple[Effect, str]:
         return effect, "Unregistered tool. Add an explicit policy before exposing it."
     params = arguments.get("params", {}) if isinstance(arguments, dict) else {}
     if isinstance(params, dict):
+        if tool_name == "solidworks_read_artifact":
+            if params.get("as_preview") is not None:
+                return Effect.DISCLOSE, "Send a preview or file bytes to the MCP client. The client may forward them."
+            return Effect.READ, "Metadata only. Previews and file bytes always require separate approval."
         if tool_name == "solidworks_health_check" and params.get("start_solidworks"):
             return Effect.WRITE, "Connect to or start SOLIDWORKS."
         if tool_name == "solidworks_mass_properties" and params.get("density_kg_m3") is not None:
@@ -153,7 +158,7 @@ def registered_names() -> frozenset[str]:
 
 def requires_approval(effect: Effect) -> bool:
     """Strict approval modes prompt for every write."""
-    return effect in (Effect.WRITE, Effect.DESTRUCTIVE)
+    return effect in (Effect.WRITE, Effect.DESTRUCTIVE, Effect.DISCLOSE)
 
 
 def high_risk(name: str, arguments: dict, effect: Effect) -> bool:

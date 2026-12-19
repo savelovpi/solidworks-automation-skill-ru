@@ -36,6 +36,18 @@ def _segment(part: str) -> None:
         raise WorkspaceError("Unsafe path component or device name.")
 
 
+def _local_drive(path: Path) -> bool:
+    if os.name != "nt":
+        return True
+    if not re.fullmatch(r"[A-Za-z]:", path.drive):
+        return False
+    import ctypes
+    get_type = ctypes.WinDLL("kernel32", use_last_error=True).GetDriveTypeW
+    get_type.argtypes = [ctypes.c_wchar_p]
+    get_type.restype = ctypes.c_uint
+    return get_type(path.anchor) in (2, 3, 6)  # removable, fixed or RAM disk
+
+
 def _literal(value: str | Path) -> Path:
     if not isinstance(value, (str, Path)):
         raise WorkspaceError("Paths must be literal strings.")
@@ -46,6 +58,8 @@ def _literal(value: str | Path) -> Path:
     path = Path(raw)
     if not path.is_absolute():
         raise WorkspaceError("An absolute path is required.")
+    if not _local_drive(path):
+        raise WorkspaceError("Use a local disk. Network drives and unknown volumes are refused.")
     for part in path.parts[1:]:
         _segment(part)
     return path
@@ -59,6 +73,9 @@ def _check_links(path: Path) -> Path:
             info = node.lstat()
         except FileNotFoundError:
             break
+        # FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS.
+        if getattr(info, "st_file_attributes", 0) & (0x1000 | 0x40000 | 0x400000):
+            raise WorkspaceError("Only fully local files and folders are permitted.")
         if (stat.S_ISLNK(info.st_mode)
                 or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
                 or (not stat.S_ISDIR(info.st_mode) and
@@ -123,6 +140,7 @@ class Call:
     new_documents: set[tuple[int, str]]
     overwrites: set[str] = field(default_factory=set)
     editing_active: bool = False
+    approved_artifact: dict[str, Any] | None = None
 
 
 _current: contextvars.ContextVar[Call | None] = contextvars.ContextVar("sw_workspace", default=None)
@@ -136,6 +154,33 @@ def check_path(value: str | Path, *, write: bool = False) -> Path:
     state = _current.get()
     space = state.workspace if state else Workspace.configured()
     return space.check(value, write=write)
+
+
+def check_library(value: str | Path) -> Path:
+    """Only operator-approved, read-only roots can supply automation libraries."""
+    state = _current.get()
+    space = state.workspace if state else Workspace.configured()
+    path = _literal(value)
+    if not any(path.is_relative_to(lib) for lib in space.libraries):
+        raise WorkspaceError("Library path must be under SW_LIBRARY_ROOTS.")
+    return space.check(path)
+
+
+def overwrite_authorized(path: str | Path) -> bool:
+    state = _current.get()
+    return state is None or str(Path(path)) in state.overwrites
+
+
+def approved_artifact() -> dict[str, Any]:
+    state = _current.get()
+    if not state or state.tool != "solidworks_read_artifact" or not state.approved_artifact:
+        raise WorkspaceError("A separate human approval is required to send file content.")
+    return state.approved_artifact
+
+
+def current_tool() -> str | None:
+    state = _current.get()
+    return state.tool if state else None
 
 
 def editing_active() -> bool:

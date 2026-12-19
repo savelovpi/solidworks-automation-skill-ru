@@ -25,6 +25,16 @@ Before every batch-export format, activate the source document and read back `Ac
 exporters such as STL may use the active document even when `IModelDoc2.Extension.SaveAs()` on another document reports success.
 Stop on path mismatch to avoid exporting an assembly component in place of the intended part STL.
 
+## Spreadsheet CSV reports
+
+Assembly bills of materials, weldment cut lists and dimension tolerance reports use comma-separated UTF-8 with a byte-order mark. The exporter quotes text and doubles embedded quotes so commas and line breaks stay inside their fields. It preserves numeric values, including negative tolerances and zero. Import identifier columns as text to keep leading zeros.
+
+The exporter prefixes an apostrophe to text beginning with `=`, `+`, `-` or `@`, including full-width variants and signs after whitespace. It also protects text with leading control or formatting characters such as tabs and byte-order marks. This applies to custom property names in cut-list headers as well as data cells. If escaping would make two headers identical, the export stops. The BOM report retains the original property values separately from the spreadsheet representation.
+
+Use an unused project path for each report. Cut lists and tolerance reports always require a new file. Only the assembly BOM export accepts an explicit `overwrite=true`, subject to MCP approval. A file that appears during collection blocks the export even with replacement enabled. If an existing target changes before writing, review the new file and request a fresh export. Avoid concurrent edits during a write.
+
+Review the CSV with the correct comma delimiter. Keep the apostrophe protection when copying or re-exporting text to another spreadsheet. Verify quantities and properties against the native document before release.
+
 ## Pack and Go
 
 Only use this operation when the local MCP policy allows it. Start from a saved document and choose a new project destination. Check all referenced paths against the allowed libraries and the project. Ask the operator to resolve any missing or unexpected reference.

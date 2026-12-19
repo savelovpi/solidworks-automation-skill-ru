@@ -4,13 +4,13 @@ Keep personal paths and native templates out of the public branch. The [server s
 
 | Variable | Meaning |
 | --- | --- |
-| `SW_PROJECT_ROOT` | Required existing local project folder. Use a single dedicated directory and absolute paths. |
-| `SW_LIBRARY_ROOTS` | Optional existing input directories separated by semicolons on Windows. Libraries are read-only even when nested in a project. Do not put the project under a library. |
+| `SW_PROJECT_ROOT` | Required existing project folder on a local disk. Use a single dedicated directory and absolute paths. |
+| `SW_LIBRARY_ROOTS` | Optional existing local input directories separated by semicolons on Windows. Libraries are read-only even when nested in a project. Do not put the project under a library. |
 | `SW_TEMPLATE_CONFIG` | Absolute path to a local JSON file under the project or a library. Required for creating drawings. |
 | `SW_MCP_APPROVAL` | Defaults to `auto`. Only the operator should change this option. |
 | `SW_MCP_DISCOVERY` | Defaults to `search`. Use `full` to list the entire tool surface. |
 
-Add only the necessary templates, material databases, component folders and local API help or type library directories. Do not authorize a drive root or an entire user profile. Windows permissions and document read-only state still apply. Resolve external references with the operator before handling assemblies. For PDM, use a local working folder prepared by the user and handle checkout and check-in in PDM.
+Use fully local files. UNC paths, mapped network drives, cloud placeholders and linked directories are refused. Keep the working copy of the automation code outside the CAD project. Add only the necessary templates, material databases, component folders and local API help or type library directories. Only explicitly approved read-only libraries may supply API type libraries and CHM help during MCP operations. Do not authorize a drive root or an entire user profile. Windows permissions and document read-only state still apply. Resolve external references with the operator before handling assemblies. For PDM, use a local working folder prepared by the user and handle checkout and check-in in PDM.
 
 ## Drawing templates
 

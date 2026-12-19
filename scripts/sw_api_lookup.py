@@ -11,10 +11,12 @@ from typing import Any, Callable
 
 try:
     from .cad_installation import discover_installations
+    from .trusted_windows_tools import trusted_file
     from .sw_process import solidworks_processes
     from .local_api_evidence import read_local_help
 except ImportError:
     from cad_installation import discover_installations
+    from trusted_windows_tools import trusted_file
     from sw_process import solidworks_processes
     from local_api_evidence import read_local_help
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,127}$")
@@ -50,7 +52,7 @@ def _process_executable(pid: int) -> Path:
 
     handle = win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION | win32con.PROCESS_VM_READ, False, pid)
     try:
-        path = Path(win32process.GetModuleFileNameEx(handle, 0)).resolve()
+        path = trusted_file(Path(win32process.GetModuleFileNameEx(handle, 0)))
     finally:
         win32api.CloseHandle(handle)
     if path.name.casefold() != "sldworks.exe":
@@ -116,8 +118,11 @@ def _installed_target(version: int | None) -> dict[str, Any] | None:
         if not exe or not str(raw_year or "").isdigit():
             continue
         reported_year = int(raw_year)
-        path = Path(str(exe)).resolve()
-        if not path.is_file() or path.name.casefold() != "sldworks.exe":
+        try:
+            path = trusted_file(Path(str(exe)))
+        except OSError:
+            continue
+        if path.name.casefold() != "sldworks.exe":
             continue
         year = _executable_year(path)
         if year is None or year != reported_year:
@@ -241,9 +246,11 @@ def lookup_api(interface: str, member: str, version: int | None = None, *,
                 if cancelled and cancelled():
                     raise LookupCancelled("User cancelled API lookup")
                 path = target["executable"].parent / library_name
-                if "workspace" in sys.modules and sys.modules["workspace"].in_call():
-                    sys.modules["workspace"].check_path(path)
-                if not path.is_file():
+                try:
+                    if "workspace" in sys.modules and sys.modules["workspace"].in_call():
+                        sys.modules["workspace"].check_library(path)
+                    trusted_file(path)
+                except (OSError, ValueError):
                     continue
                 try:
                     declaration = _lookup_typelib(path, interface, member)

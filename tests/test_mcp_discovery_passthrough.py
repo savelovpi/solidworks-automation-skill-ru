@@ -72,7 +72,8 @@ def _assert_results(native, gateway):
     assert "fixture failure" in gateway[2].content[0].text
 
 
-def test_stdio_gateway_preserves_structured_images_and_errors():
+def test_stdio_gateway_preserves_structured_images_and_errors(tmp_path, monkeypatch):
+    monkeypatch.setenv("SW_MCP_APPROVAL_DIR", str(tmp_path / "approvals"))
     _assert_results(asyncio.run(_results("full")), asyncio.run(_results("search")))
 
 

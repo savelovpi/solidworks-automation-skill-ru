@@ -64,6 +64,11 @@ def _template_reader():
         # MCP must see the original path before resolution can hide links or '..'.
         return workspace.check_path
 
+    try:
+        from scripts.trusted_windows_tools import trusted_file, trusted_path
+    except ImportError:
+        from trusted_windows_tools import trusted_file, trusted_path
+
     roots = []
     for raw in (os.getenv("SW_PROJECT_ROOT", ""), *os.getenv("SW_LIBRARY_ROOTS", "").split(os.pathsep)):
         if not raw:
@@ -71,15 +76,15 @@ def _template_reader():
         root = _local_path(raw, "Template root")
         if not root.is_absolute():
             raise ValueError("Template roots must be absolute paths.")
-        roots.append(root.resolve())
+        roots.append(trusted_path(root, directory=True))
     if not roots:
         raise ValueError("Set SW_PROJECT_ROOT or SW_LIBRARY_ROOTS before using drawing templates.")
 
     def check(path: Path) -> Path:
-        resolved = path.resolve()
-        if not any(resolved.is_relative_to(root) for root in roots):
+        if not any(path.is_relative_to(root) for root in roots):
             raise ValueError("Template path resolves outside the project and allowed libraries.")
-        return resolved
+        # Check each component before opening the file, including the configuration.
+        return trusted_file(path)
 
     return check
 

@@ -212,3 +212,49 @@ def test_read_only_file_cannot_be_a_write_target(roots):
             check_path(path, write=True)
     finally:
         path.chmod(0o600)
+
+
+def test_remote_volume_blocked_before_inspection(roots, monkeypatch):
+    project, _, _ = roots
+    space = workspace.Workspace.configured()
+    monkeypatch.setattr(workspace, "_local_drive", lambda _path: False)
+    monkeypatch.setattr(workspace, "_check_links", lambda _: pytest.fail("Touched remote volume"))
+    with pytest.raises(WorkspaceError, match="local disk"):
+        space.check(project / "part.sldprt")
+    with pytest.raises(WorkspaceError, match="local disk"):
+        workspace.Workspace.configured()
+
+
+@pytest.mark.parametrize("flag", [0x1000, 0x40000, 0x400000])
+def test_offline_placeholder_refused(roots, flag, monkeypatch):
+    from types import SimpleNamespace
+    project, _, _ = roots
+    file = project / "offline.sldprt"
+    original = Path.lstat
+    monkeypatch.setattr(Path, "lstat", lambda p: SimpleNamespace(st_file_attributes=flag)
+                        if p == file else original(p))
+    with pytest.raises(WorkspaceError, match="fully local"):
+        check_path(file)
+
+
+def test_overwrite_flag_only_applies_to_existing_bom(roots):
+    project, _, _ = roots
+    file = project / "bom.csv"
+    args = {"params": {"output_path": str(file), "overwrite": True}}
+    with bind_call("solidworks_export_assembly_bom", args, set()):
+        file.touch()
+        assert not workspace.overwrite_authorized(file)
+        with pytest.raises(WorkspaceError, match="appeared"):
+            recheck_call()
+    with bind_call("solidworks_export_assembly_bom", args, set()):
+        assert workspace.overwrite_authorized(file)
+
+
+def test_only_read_only_libraries_can_supply_type_libraries(roots):
+    project, library, external = roots
+    with bind_call("solidworks_lookup_api", {}, set()):
+        path = library / "sldworks.tlb"
+        assert workspace.check_library(path) == path
+        for other in (project, external):
+            with pytest.raises(WorkspaceError, match="SW_LIBRARY_ROOTS"):
+                workspace.check_library(other / "sldworks.tlb")

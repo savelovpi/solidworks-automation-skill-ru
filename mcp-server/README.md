@@ -51,7 +51,7 @@ For an active saved model, supply an optional `document_target` alongside `name`
 | `auto` (default) | Ask for destructive actions, in-place saves, overwrites and other elevated effects. Routine edits and new outputs can proceed. |
 | `server` | Require an operator decision for every classified write or destructive action. |
 | `elicit` | Request confirmation through a compatible MCP client where possible. Fall back to the local approval ledger. |
-| `off` | Disable server confirmation prompts. File boundaries, document identity checks and client policy still apply. |
+| `off` | Disable edit prompts only. Previews and file bytes always need approval. File boundaries, document identity checks and client policy still apply. |
 
 The legacy values `task` and `client` use the same risk checks as `auto`. An operator can review pending requests from a separate interactive terminal under the same Windows account. Run from the repository root with the same approval directory. Replace the sample ID with the actual pending ID. Choose **either** approve or deny after checking the target, operation and arguments.
 
@@ -63,10 +63,21 @@ The legacy values `task` and `client` use the same risk checks as `auto`. An ope
 
 A grant permits one matching retry in the originating session before it expires. The default ledger is under `%LOCALAPPDATA%\SolidWorksMCP\approvals`. An operator can set `SW_MCP_APPROVAL_DIR` to a separate private location and use the same directory for the reviewer. Never ask an agent to run the reviewer.
 
+## File sharing and local history
+
+The server keeps files on disk. A successful export or review normally returns a summary and `artifact_refs` containing file names, IDs, sizes, media types and SHA-256 digests. The full report and BOM rows remain local. Measurement, feature and document tools can still return model data, including names, paths and dimensions. A connected client may forward any tool result to its configured model.
+
+Call `solidworks_read_artifact` with an issued `artifact_id` in `params`. Omit `as_preview` for metadata only. Set it to `true` for a supported image at offset zero or `false` for a base64 file chunk. A chunk defaults to 1 MiB and cannot exceed 8 MiB. Check the recipient, file, digest, rendering options and requested range before approving. Each content call requires a single-use decision, even in `off` mode. No MCP resource exposes raw files. If the file changed or its ID expired, review a new delivery.
+
+The private approval directory contains the following records.
+
+- `operations.sqlite3` stores a timestamp, tool name, effect and dispatch outcome for each classified operation. The history omits arguments, filenames and results. A returned response can contain a CAD error. A refusal can occur after partial work. Catalog queries are excluded. If logging fails the server emits a warning.
+- Pending requests show the full arguments so the operator can review the action. The default request and grant lifetimes are each 15 minutes. Argument text and target lists are cleared at the next maintenance pass after a decision or expiry. Decisions and spent or expired grants are removed 72 hours after their terminal event.
+- Operation records age out after 72 hours. Delivery IDs and their project-local indexes in `.solidworks/artifacts` expire 72 hours after publication. The server cleans up at startup and on subsequent access. No background service runs while offline. Retention does not delete models, exports, the signing key, client history or system backups.
+
 ## Effects and recovery
 
 - `solidworks_close_documents` closes the active project document only. The default discards unsaved edits after approval. To keep them, save first or use `save_changes=true` on an existing writable project document. Close-all requests are refused.
 - `solidworks_save_document` without a destination saves in place. A new unsaved document needs an explicit project path. Rename or copy operations require an explicit request. No automatic revision files are created.
-- `solidworks_read_artifact` accepts a previously issued artifact ID. Output records live under the project's `.solidworks/artifacts` folder. Model files and reports can contain confidential data. Return only requested evidence.
 - `solidworks_routing_preflight` checks prerequisites for SOLIDWORKS Routing. The two artifact and routing tools have SOLIDWORKS-specific names in this edition.
 - For a failed call, check the exact effect, active document, file timestamps and evidence. A failed operation may have created partial output. Do not retry destructive operations automatically.

@@ -2,6 +2,12 @@
 import ctypes
 from ctypes import wintypes
 import os
+from pathlib import Path
+
+if __package__:
+    from .trusted_windows_tools import trusted_file
+else:
+    from trusted_windows_tools import trusted_file
 
 
 def solidworks_processes():
@@ -44,7 +50,7 @@ def solidworks_processes():
                         size = wintypes.DWORD(len(buffer))
                         if api.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
                             import win32api
-                            version = win32api.GetFileVersionInfo(buffer.value, "\\")
+                            version = win32api.GetFileVersionInfo(str(trusted_file(Path(buffer.value))), "\\")
                             major = version["FileVersionMS"] >> 16
                             year = major if 2000 <= major <= 2035 else major + 1992 if 18 <= major <= 43 else None
                     except Exception:

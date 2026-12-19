@@ -1,7 +1,6 @@
 """Extract tolerances from displayed SOLIDWORKS dimensions without writing."""
 from __future__ import annotations
 
-import csv
 import math
 import os
 import sys
@@ -10,8 +9,10 @@ from typing import Any
 
 try:
     from .sw_connect import get_com_member
+    from .sw_csv import write_spreadsheet_csv
 except ImportError:
     from sw_connect import get_com_member
+    from sw_csv import write_spreadsheet_csv
 
 FIELDS = ("name", "owner", "dimension_kind", "unit", "nominal", "tolerance_type", "lower", "upper", "status")
 TOLERANCE_TYPES = {0: "none", 1: "basic", 2: "bilateral", 3: "limit", 4: "symmetric",
@@ -124,15 +125,7 @@ def extract_tolerances(model: Any) -> dict[str, Any]:
 
 def write_csv(rows: list[dict[str, Any]], destination: str | Path) -> Path:
     path = Path(destination).expanduser().absolute()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8-sig", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=FIELDS, extrasaction="ignore")
-        writer.writeheader()
-        for row in rows:
-            safe = {key: ("'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value)
-                    for key, value in row.items()}
-            writer.writerow(safe)
-    return path
+    return write_spreadsheet_csv(path, FIELDS, rows)
 
 
 def main(argv: list[str] | None = None) -> int:

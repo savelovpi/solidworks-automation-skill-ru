@@ -26,6 +26,8 @@ config/*.local.json
 *.snk
 *.pfx
 *.key
+.solidworks/
+operations.sqlite3*
 *.pem
 .vscode/
 .idea/

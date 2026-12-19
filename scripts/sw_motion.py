@@ -3,20 +3,17 @@ SOLIDWORKS Motion Study automation.
 
 Wrap type-library loading, study creation, constant-speed rotary motor creation, and calculation. SOLIDWORKS API lengths use meters; rotational speeds use RPM.
 """
-import glob
-import os
-from pathlib import Path
 
 try:
     from .sw_preflight import import_com_dependencies
     from .sw_connect import safe_get_com_member
     from .sw_assembly import find_largest_cylinder_face
-    from .cad_installation import discover_installations
+    from .cad_installation import type_library_candidates
 except ImportError:
     from sw_preflight import import_com_dependencies
     from sw_connect import safe_get_com_member
     from sw_assembly import find_largest_cylinder_face
-    from cad_installation import discover_installations
+    from cad_installation import type_library_candidates
 
 pythoncom, win32com_client, VARIANT = import_com_dependencies()
 
@@ -27,29 +24,13 @@ SW_MOTION_STUDY_BASIC_MOTION = 1
 
 def _motion_typelib_candidates():
     """@brief Enumerate Motion Study type libraries from discovered installations and compatibility directories."""
-    discovered = []
-    for installation in discover_installations("solidworks"):
-        executable = installation.get("executable")
-        if executable:
-            discovered.append(str(Path(executable).parent / "swmotionstudy.tlb"))
-
-    for directory in str(os.environ.get("SOLIDWORKS_TYPELIB_DIRS", "")).split(os.pathsep):
-        if directory.strip():
-            discovered.append(str(Path(directory.strip()).expanduser() / "swmotionstudy.tlb"))
     patterns = [
-        *discovered,
         r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\swmotionstudy.tlb",
         r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS*\swmotionstudy.tlb",
         r"C:\Program Files\Dassault Systemes\SOLIDWORKS*\swmotionstudy.tlb",
     ]
-    seen = set()
-    for pattern in patterns:
-        for path in glob.glob(os.path.expandvars(pattern)):
-            norm = os.path.normcase(os.path.abspath(path))
-            if norm in seen:
-                continue
-            seen.add(norm)
-            yield path
+    for path in type_library_candidates(patterns):
+        yield str(path)
 
 
 def ensure_motion_type_library(raise_on_error=False):

@@ -1,7 +1,12 @@
-"""Check Sw delivery regression."""
+"""Exercise BOM and package exports with simulated SOLIDWORKS objects."""
+import csv
+import hashlib
+import os
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from contextlib import nullcontext
+
+import pytest
 
 from scripts import sw_delivery
 
@@ -201,6 +206,91 @@ def test_bom_groups_same_part_and_excludes_marked_component(tmp_path, monkeypatc
     assert report["rows"][0]["part_number"] == "PN-100"
     assert report["review_required"] is True
     assert (tmp_path / "bom.csv").read_text(encoding="utf-8-sig").startswith("item,part_number")
+
+
+def test_bom_escapes_all_untrusted_columns_and_preserves_original_report(tmp_path, monkeypatch):
+    description = '=1+2,"quoted"\r\nsecond line'
+    properties = {("", "PartNumber"): "  +0123", ("", "Description"): description,
+                  ("", "Material"): "\ufeff@grade"}
+    component = FakeComponent("-bracket.sldprt", "\t=1", "@instance", properties)
+    model = FakeAssembly(tmp_path / "assembly.sldasm", [component])
+    monkeypatch.setattr(sw_delivery, "read_custom_property", fake_property_reader)
+    path = tmp_path / "outputs" / "bom.csv"
+    result = sw_delivery.export_assembly_bom_csv(model, path)
+    assert result["rows"][0]["description"] == description
+    assert result["rows"][0]["quantity"] == 1
+    assert result["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert result["size_bytes"] == path.stat().st_size
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert rows == [{
+        "item": "1", "quantity": "1", "excluded_from_bom": "False",
+        "part_number": "'  +0123", "description": "'" + description,
+        "file": "'-bracket.sldprt", "component": "'@instance",
+        "configuration": "'\t=1", "material": "'\ufeff@grade",
+    }]
+
+
+def test_bom_requires_explicit_boolean_overwrite_and_truncates_old_content(tmp_path):
+    path = tmp_path / "bom.csv"
+    original = b"old report" * 100
+    path.write_bytes(original)
+    model = FakeAssembly(tmp_path / "assembly.sldasm", [])
+    with pytest.raises(FileExistsError):
+        sw_delivery.export_assembly_bom_csv(model, path)
+    with pytest.raises(ValueError, match="boolean"):
+        sw_delivery.export_assembly_bom_csv(model, path, overwrite="false")
+    assert path.read_bytes() == original
+    result = sw_delivery.export_assembly_bom_csv(model, path, overwrite=True)
+    assert result["produced_this_run"] is True
+    assert path.read_bytes().startswith(b"\xef\xbb\xbfitem,part_number")
+    assert len(path.read_text(encoding="utf-8-sig").splitlines()) == 1
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_bom_never_overwrites_a_file_that_appears_during_collection(tmp_path, monkeypatch, overwrite):
+    path = tmp_path / "bom.csv"
+
+    def collect(*args, **kwargs):
+        path.write_bytes(b"concurrent report")
+        return []
+
+    monkeypatch.setattr(sw_delivery, "collect_assembly_bom", collect)
+    with pytest.raises(FileExistsError):
+        sw_delivery.export_assembly_bom_csv(None, path, overwrite=overwrite)
+    assert path.read_bytes() == b"concurrent report"
+
+
+def test_bom_cannot_replace_a_changed_target_even_with_overwrite(tmp_path, monkeypatch):
+    path = tmp_path / "bom.csv"
+    path.write_bytes(b"initial")
+
+    def collect(*args, **kwargs):
+        path.write_bytes(b"newer report from a different operation")
+        return []
+
+    monkeypatch.setattr(sw_delivery, "collect_assembly_bom", collect)
+    with pytest.raises(FileExistsError, match="changed"):
+        sw_delivery.export_assembly_bom_csv(None, path, overwrite=True)
+    assert path.read_bytes() == b"newer report from a different operation"
+
+
+def test_bom_refuses_a_different_file_with_the_same_size_and_timestamp(tmp_path, monkeypatch):
+    path = tmp_path / "bom.csv"
+    path.write_bytes(b"first")
+    initial = path.stat()
+
+    def collect(*args, **kwargs):
+        other = tmp_path / "other.csv"
+        other.write_bytes(b"later")
+        os.utime(other, ns=(initial.st_atime_ns, initial.st_mtime_ns))
+        other.replace(path)
+        return []
+
+    monkeypatch.setattr(sw_delivery, "collect_assembly_bom", collect)
+    with pytest.raises(FileExistsError, match="changed"):
+        sw_delivery.export_assembly_bom_csv(None, path, overwrite=True)
+    assert path.read_bytes() == b"later"
 
 
 def test_pack_and_go_uses_native_api_and_records_outputs(tmp_path):

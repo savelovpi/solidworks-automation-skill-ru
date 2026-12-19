@@ -117,7 +117,6 @@ over silently omitting a requested edge. Review such cases with `solidworks_list
 - Tangent edges between surfaces, including edges introduced by existing fillets, are returned as ordinary edges. **When applying
   several fillet/chamfer groups, later groups may select tangent edges created by earlier groups.** Inspect topology with
   `solidworks_list_edges` before each operation, or separate groups into distinct modeling stages.
-- Hold-line fillets remain limited. See `subskills/solidworks-fillet-chamfer-cnc/`.
 
 ## API notes
 

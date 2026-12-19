@@ -101,3 +101,25 @@ def test_off_mode_only_disables_prompts(fixture):
         invoke(gate, "mass_properties")
     assert len(calls) == 3
     assert not gate.ledger.pending()
+
+
+def test_local_history_keeps_only_dispatch_metadata_for_three_days(fixture):
+    import sqlite3
+    from contextlib import closing
+    gate, root, _, _, _ = fixture
+    invoke(gate, "sketch_and_extrude", text="private property", depth_mm=2)
+    with pytest.raises(ToolError, match="Human approval"):
+        invoke(gate, "close_documents")
+    path = gate.ledger.root / "operations.sqlite3"
+    with closing(sqlite3.connect(path)) as db:
+        rows = db.execute("SELECT * FROM operations ORDER BY rowid").fetchall()
+        assert [r[1:] for r in rows] == [
+            ("solidworks_sketch_and_extrude", "write", "returned"),
+            ("solidworks_close_documents", "destructive", "refused"),
+        ]
+        db.execute("UPDATE operations SET timestamp=timestamp-72*3600 WHERE rowid=1")
+        db.commit()
+        invoke(gate, "mass_properties")
+        assert [r[0] for r in db.execute("SELECT tool FROM operations ORDER BY rowid")] == [
+            "solidworks_close_documents", "solidworks_mass_properties"]
+    assert b"private property" not in path.read_bytes()

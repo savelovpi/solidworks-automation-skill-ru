@@ -1,17 +1,18 @@
 """SOLIDWORKS native weldment structural members and cut-list wrappers."""
 from __future__ import annotations
 
-import csv
 from pathlib import Path
 from typing import Any, Iterable
 
 try:
     from .sw_connect import get_com_member, save_document
+    from .sw_csv import write_spreadsheet_csv
     from .sw_document_data import set_custom_properties
     from .sw_part import _ensure_sketch_selected
     from .sw_preflight import import_com_dependencies
 except ImportError:
     from sw_connect import get_com_member, save_document
+    from sw_csv import write_spreadsheet_csv
     from sw_document_data import set_custom_properties
     from sw_part import _ensure_sketch_selected
     from sw_preflight import import_com_dependencies
@@ -378,15 +379,13 @@ def weldment_evidence(model, *, create_missing_cut_list: bool = False) -> dict[s
 
 
 def export_cut_list_csv(evidence: dict[str, Any], output_path: str | Path) -> Path:
-    """@brief Export complete cut-list properties as UTF-8-SIG CSV."""
-    target = Path(output_path).expanduser().resolve()
-    target.parent.mkdir(parents=True, exist_ok=True)
+    """Create a new CSV with the cut-list properties and quantities."""
+    target = Path(output_path).expanduser().absolute()
     rows = evidence.get("cut_list_folders") or evidence.get("cut_list_items") or []
     property_names = sorted({name for row in rows for name in row.get("properties", {})})
     columns = ["index", "name", "body_count", *property_names]
-    with target.open("w", encoding="utf-8-sig", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns)
-        writer.writeheader()
+
+    def cut_list_rows():
         for index, row in enumerate(rows, start=1):
             values = {
                 "index": row.get("index", index),
@@ -394,6 +393,8 @@ def export_cut_list_csv(evidence: dict[str, Any], output_path: str | Path) -> Pa
                 "body_count": row.get("body_count", ""),
             }
             for name, payload in row.get("properties", {}).items():
-                values[name] = payload.get("resolved") or payload.get("raw") or ""
-            writer.writerow(values)
-    return target
+                resolved = payload.get("resolved")
+                values[name] = payload.get("raw", "") if resolved in (None, "") else resolved
+            yield values
+
+    return write_spreadsheet_csv(target, columns, cut_list_rows())

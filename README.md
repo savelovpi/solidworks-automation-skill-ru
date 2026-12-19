@@ -32,7 +32,9 @@ The [template guide](subskills/solidworks-engineering-drawing/templates/README.m
 
 ## Protect existing work
 
-Project files can be edited in place. Edits to the feature tree do not keep a backup of earlier saves. The server normally asks for confirmation before overwriting or discarding changes. An operator can disable these prompts. Library and project boundaries remain in effect. Use the PDM client for retrieval, checkout, check-in, versioning and revisions. See [security boundaries](SECURITY.md) before enabling write access.
+Project files can be edited in place. Edits to the feature tree do not keep a backup of earlier saves. The server normally asks for confirmation before overwriting or discarding changes. An operator can disable these prompts. Library and project boundaries remain in effect. Use the PDM client to prepare fully local files and to handle checkout, check-in, versioning and revisions. Mapped network drives and online-only placeholders are refused. See [security boundaries](SECURITY.md) before enabling write access.
+
+The server returns delivery summaries and file metadata by default. Each preview or file chunk needs separate operator approval, including when edit prompts are disabled. The local operation journal retains dispatch metadata for three days. See [retention and file sharing](mcp-server/README.md#file-sharing-and-local-history).
 
 The automation code has no network transport or online retrieval path. This does not control Codex, SOLIDWORKS, add-ins, license services or PDM. Tool results may be shared with the configured model by the client.
 

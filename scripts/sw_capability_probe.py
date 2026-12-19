@@ -3,20 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import glob
 import json
-import os
 from pathlib import Path
-from typing import Mapping
 
 try:
     from .sw_preflight import import_com_dependencies, missing_com_dependencies, solidworks_installed
     from .capabilities import backend_route_snapshot, capability_index, load_capabilities, manifest_path
-    from .cad_installation import discover_installations
+    from .cad_installation import type_library_candidates
 except ImportError:
     from sw_preflight import import_com_dependencies, missing_com_dependencies, solidworks_installed
     from capabilities import backend_route_snapshot, capability_index, load_capabilities, manifest_path
-    from cad_installation import discover_installations
+    from cad_installation import type_library_candidates
 
 
 TYPELIB_PATTERNS = {
@@ -34,8 +31,6 @@ TYPELIB_PATTERNS = {
     ],
 }
 
-
-TYPELIB_DIRS_ENV = "SOLIDWORKS_TYPELIB_DIRS"
 
 CAPABILITY_KEYWORDS = {
     "part_and_features": ("IPartDoc", "IFeatureManager", "ISketchManager"),
@@ -64,33 +59,9 @@ CAPABILITY_ALIASES = {
 }
 
 
-def _env_typelib_dirs(env: Mapping[str, str] | None = None) -> list[Path]:
-    """Read the configured SOLIDWORKS type library search paths."""
-    raw = (env if env is not None else os.environ).get(TYPELIB_DIRS_ENV, "")
-    return [Path(part).expanduser() for part in str(raw).split(os.pathsep) if str(part).strip()]
-
-
 def _find_typelib(patterns: list[str]) -> Path | None:
     """Find a local type library in the selected or compatible installation."""
-    target_name = Path(patterns[0]).name if patterns else ""
-    if target_name:
-        for installation in discover_installations("solidworks"):
-            executable = installation.get("executable")
-            if not executable:
-                continue
-            path = Path(executable).parent / target_name
-            if path.is_file():
-                return path.resolve()
-        for directory in _env_typelib_dirs():
-            path = directory / target_name
-            if path.is_file():
-                return path.resolve()
-    for pattern in patterns:
-        for raw_path in glob.glob(os.path.expandvars(pattern)):
-            path = Path(raw_path).resolve()
-            if path.is_file():
-                return path
-    return None
+    return next(iter(type_library_candidates(patterns)), None)
 
 
 def _type_names(pythoncom, path: Path) -> list[str]:

@@ -1,6 +1,6 @@
 """Establish and verify a local SOLIDWORKS connection and manage documents."""
-import glob
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -63,7 +63,8 @@ class _LaunchGuard:
     def __init__(self, name="SolidWorksMCP.Launch"):
         self.name = name
         self.handle = None
-        self.path = Path(tempfile.gettempdir()) / "solidworks-mcp-launch.lock"
+        # Windows uses a named mutex and must not probe a redirected temporary folder.
+        self.path = None
         self._owns_file = False
 
     def __enter__(self):
@@ -87,6 +88,7 @@ class _LaunchGuard:
                 raise SolidWorksConnectionError("SW_MUTEX_TIMEOUT", "locking", "Timed out waiting for another SOLIDWORKS launch.")
             return self
 
+        self.path = Path(tempfile.gettempdir()) / "solidworks-mcp-launch.lock"
         try:
             fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.write(fd, str(os.getpid()).encode("ascii"))
@@ -370,6 +372,21 @@ def get_sw_version(sw):
     return {"revision": rev, "year": year, "major": major}
 
 
+def _template_file(value):
+    """Validate a literal MCP template path before any expansion or file probe."""
+    workspace = sys.modules.get("workspace")
+    if workspace is not None and workspace.in_call():
+        path = workspace.check_path(value)
+        if not path.is_file():
+            raise FileNotFoundError("The configured template file does not exist.")
+        return str(path)
+    if __package__:
+        from .trusted_windows_tools import trusted_file
+    else:
+        from trusted_windows_tools import trusted_file
+    return str(trusted_file(Path(_expand_path(value))))
+
+
 def find_template(sw, doc_type="part"):
     """Resolve the configured drawing profile or a saved part or assembly template preference."""
     doc_type, _ = normalize_doc_type(doc_type)
@@ -386,14 +403,13 @@ def find_template(sw, doc_type="part"):
     configured = sw.GetUserPreferenceStringValue(DEFAULT_TEMPLATE_PREFS[doc_type])
     expected = ".prtdot" if doc_type == "part" else ".asmdot"
     for raw in str(configured or "").split(";"):
-        candidate = _expand_path(raw.strip().strip('"'))
+        candidate = raw.strip().strip('"')
         if not candidate or not candidate.lower().endswith(expected):
             continue
-        import sys
-        if "workspace" in sys.modules and sys.modules["workspace"].in_call():
-            sys.modules["workspace"].check_path(candidate)
-        if os.path.isfile(candidate):
-            return candidate
+        try:
+            return _template_file(candidate)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
 
     raise FileNotFoundError(f"Could not find a configured {doc_type} template. Check the configured template path.")
 
@@ -526,6 +542,10 @@ def _find_new_document(sw, preexisting_titles):
 def new_document(sw, doc_type="part", template_path=None, *, max_documents=None, drawing_standard="ESKD", paper_size="A3"):
     """Create a document and verify its title against the preexisting set. Drawings require the selected profile and paper size."""
     doc_type, _ = normalize_doc_type(doc_type)
+    explicit_template = bool(template_path)
+    workspace = sys.modules.get("workspace")
+    if explicit_template and workspace is not None and workspace.in_call():
+        workspace.check_path(template_path)
     if doc_type == "drawing":
         try:
             from .drawing_spec import resolve_drawing_templates
@@ -539,17 +559,14 @@ def new_document(sw, doc_type="part", template_path=None, *, max_documents=None,
         template_path = str(selection["drawing"])
     elif not template_path:
         template_path = find_template(sw, doc_type)
-    else:
-        template_path = _expand_path(template_path)
 
-    import sys
-    if "workspace" in sys.modules and sys.modules["workspace"].in_call():
-        sys.modules["workspace"].check_path(template_path)
     preexisting_titles = snapshot_open_documents(sw, strict=True)
     budget = int(max_documents if max_documents is not None else document_budget())
     if budget < 1 or count_top_level_documents(sw) >= budget:
         raise SolidWorksConnectionError("SW_DOCUMENT_BUDGET", "new_document", f"The top-level document limit of {budget} has been reached. Save and close completed task documents. Assembly components are excluded.")
 
+    if explicit_template or (workspace is not None and workspace.in_call()):
+        template_path = _template_file(template_path)
     model = sw.NewDocument(template_path, 0, 0, 0)
     if model is not None:
         # Verify the returned document is new.

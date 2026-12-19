@@ -6,7 +6,9 @@ import json
 import secrets
 import threading
 import weakref
-from contextlib import nullcontext
+import sqlite3
+import time
+from contextlib import closing, nullcontext
 from typing import Any
 
 from mcp.server.fastmcp.exceptions import ToolError
@@ -16,6 +18,7 @@ from pydantic import BaseModel
 import policy
 import workspace
 from approval import ApprovalError, ApprovalLedger
+from artifact_access import ArtifactAccess
 from discovery import ToolCatalog
 from document_identity import DocumentIdentity, bind_document, guard_active
 
@@ -59,7 +62,7 @@ class ToolGate:
     @property
     def ledger(self) -> ApprovalLedger:
         if self._ledger is None:
-            self._ledger = ApprovalLedger()
+            self._ledger = ApprovalLedger(workspace._check_links(workspace._literal(workspace.default_root())))
         return self._ledger
 
     def _subject(self, context: Any) -> str:
@@ -140,6 +143,8 @@ class ToolGate:
         view["approval_mode"] = self.approval_mode
         view["available"] = True
         view["approval_for_overwrites"] = self.approval_mode != "off"
+        if name == "solidworks_read_artifact":
+            view["approval_for_content"] = True
         if policy.supports_document_identity(name):
             view["checks_active_document"] = True
             view["document_target_note"] = (
@@ -149,6 +154,29 @@ class ToolGate:
         if note:
             view["policy_note"] = note
         return view
+
+    def _journal(self, name: str, effect: policy.Effect, outcome: str) -> None:
+        """Store only operation names, effects and dispatch outcomes for 72 hours."""
+        path = self.ledger.root / "operations.sqlite3"
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            workspace._check_links(workspace._literal(str(path) + suffix))
+        now = time.time()
+        with closing(sqlite3.connect(path, timeout=5)) as db, db:
+            db.execute("PRAGMA trusted_schema = OFF")
+            db.execute("PRAGMA secure_delete = ON")
+            db.execute("CREATE TABLE IF NOT EXISTS operations "
+                       "(timestamp REAL, tool TEXT, effect TEXT, outcome TEXT)")
+            db.execute("DELETE FROM operations WHERE timestamp <= ?", (now - 72 * 3600,))
+            if name:
+                db.execute("INSERT INTO operations VALUES (?, ?, ?, ?)", (now, name, effect.value, outcome))
+
+    def prune_history(self) -> None:
+        # Keep a fresh protocol handshake free of file creation.
+        root = workspace._check_links(workspace._literal(workspace.default_root()))
+        if root.is_dir():
+            self.ledger.pending()
+            if workspace._check_links(root / "operations.sqlite3").is_file():
+                self._journal("", policy.Effect.READ, "")
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None,
                         context: Any = None, convert_result: bool = False,
@@ -164,18 +192,27 @@ class ToolGate:
             raise ToolError(note)
         subject = self._subject(context)
         documents = self._documents.setdefault(subject, set())
+        outcome = "refused"
         try:
             with workspace.bind_call(name, arguments, documents) as state:
-                return await self._dispatch(state, subject, effect, note, document_target, context, convert_result)
+                result = await self._dispatch(state, subject, effect, note, document_target, context, convert_result)
+                outcome = "returned"
+                return result
         except (ValueError, TypeError, OSError, ApprovalError, RecursionError) as exc:
             raise ToolError(f"Operation refused: {exc}") from exc
+        finally:
+            try:
+                self._journal(name, effect, outcome)
+            except (OSError, sqlite3.Error, ApprovalError, ValueError):
+                # Never turn a completed edit into an apparent failure that may be retried.
+                logger.warning("Local operation history could not be updated.")
 
     async def _dispatch(self, state: workspace.Call, subject: str, effect: policy.Effect,
                         note: str, document_target: dict[str, Any] | None, context: Any,
                         convert_result: bool) -> Any:
         name, arguments = state.tool, state.arguments
         active = policy.needs_active_document_identity(name)
-        edit = effect is not policy.Effect.READ and name not in {
+        edit = effect in (policy.Effect.WRITE, policy.Effect.DESTRUCTIVE) and name not in {
             "solidworks_export_active", "solidworks_export_assembly_bom",
             "solidworks_review_active", "solidworks_pack_and_go",
         }
@@ -183,6 +220,15 @@ class ToolGate:
                                          or bool(arguments.get("params", {}).get("save_changes")))
         identity = None
         approval_args: dict[str, Any] = {"arguments": arguments}
+        if effect is policy.Effect.DISCLOSE:
+            params = arguments["params"]
+            if type(params["as_preview"]) is not bool:
+                raise ToolError("as_preview must be a boolean.")
+            snapshot = ArtifactAccess.for_project(state.workspace.project).describe(params.get("artifact_id"))
+            if params["as_preview"] and (params.get("offset", 0) != 0
+                    or not snapshot["name"].lower().endswith((".bmp", ".jpg", ".jpeg", ".png"))):
+                raise ToolError("Preview requires a supported image and offset zero.")
+            approval_args["artifact"] = snapshot
         if state.overwrites:
             approval_args["overwrite_paths"] = sorted(state.overwrites)
         if document_target is not None:
@@ -193,7 +239,7 @@ class ToolGate:
             identity = DocumentIdentity.create(document_target["process_id"], document_target["path"])
             approval_args["document_target"] = {"path": identity.path, "process_id": identity.process_id}
 
-        prompt = (
+        prompt = effect is policy.Effect.DISCLOSE or (
             self.approval_mode != "off" and policy.requires_approval(effect)
             and (self.approval_mode in _STRICT_MODES or state.overwrites
                  or policy.high_risk(name, arguments, effect))
@@ -201,6 +247,9 @@ class ToolGate:
         if prompt and (not active or identity):
             if not await self._authorize(name, approval_args, effect, note, context, subject):
                 raise ToolError(allowed_reason(self.ledger, name, approval_args, effect, subject))
+
+            if effect is policy.Effect.DISCLOSE:
+                state.approved_artifact = approval_args["artifact"]
 
         def verify(pid: int, path: str, title: str | None) -> None:
             # When the client hasn't supplied an explicit target, only this
@@ -245,7 +294,7 @@ class ToolGate:
             return False
         targets = policy.targets(arguments)
         message = (
-            f"SOLIDWORKS MCP requests permission to write.\nTool: {name}\nEffect: {effect.value}\n"
+            f"SOLIDWORKS MCP requests permission for this operation.\nTool: {name}\nEffect: {effect.value}\n"
             f"Arguments: {parameters}"
             + (f"\nTargets: {', '.join(targets)}" if targets else "")
             + (f"\nNote: {note}" if note else "")

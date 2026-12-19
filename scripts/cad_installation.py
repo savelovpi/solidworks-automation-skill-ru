@@ -1,11 +1,17 @@
 """Local SOLIDWORKS installation discovery."""
 from __future__ import annotations
 
-import glob
+import fnmatch
 import os
 import re
+import sys
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Iterable, Mapping
+
+if __package__:
+    from .trusted_windows_tools import trusted_file, trusted_path
+else:
+    from trusted_windows_tools import trusted_file, trusted_path
 
 
 PUBLIC_DESKTOP = Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Desktop"
@@ -47,9 +53,78 @@ def _unique_paths(paths: Iterable[Path]) -> list[Path]:
     return result
 
 
+def _local_file(path: Path) -> bool:
+    """Reject network volumes and linked or offline ancestors before probing the file."""
+    try:
+        trusted_file(path)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _local_children(folder: Path, pattern: str) -> list[Path]:
+    """Check one directory at a time so wildcard expansion cannot follow junctions."""
+    try:
+        local = trusted_path(folder, directory=True)
+        return [entry for entry in local.iterdir() if fnmatch.fnmatchcase(entry.name.casefold(), pattern.casefold())]
+    except (OSError, ValueError):
+        return []
+
+
+def library_file(path: Path) -> Path | None:
+    """Only operator-approved read-only libraries may supply COM files to MCP."""
+    workspace = sys.modules.get("workspace")
+    try:
+        if workspace is not None and workspace.in_call():
+            path = workspace.check_library(path)
+            return path if path.is_file() else None
+        return trusted_file(path)
+    except (OSError, ValueError):
+        return None
+
+
+def type_library_candidates(patterns: list[str]) -> Iterable[Path]:
+    """Check installation and operator directories without globbing untrusted paths."""
+    if not patterns:
+        return
+    name = PureWindowsPath(patterns[0]).name
+    workspace = sys.modules.get("workspace")
+    in_mcp = workspace is not None and workspace.in_call()
+
+    def directories():
+        for installation in discover_installations("solidworks"):
+            executable = installation.get("executable")
+            if executable:
+                yield Path(executable).parent
+        for raw in os.getenv("SOLIDWORKS_TYPELIB_DIRS", "").split(os.pathsep):
+            if raw.strip():
+                yield Path(raw) if in_mcp else Path(raw).expanduser()
+        if in_mcp:
+            # Never enumerate directories outside the configured libraries.
+            for raw in os.getenv("SW_LIBRARY_ROOTS", "").split(os.pathsep):
+                if raw:
+                    yield Path(raw)
+            return
+        for pattern in patterns:
+            folder = Path(pattern).parent
+            if "*" in folder.name:
+                yield from _local_children(folder.parent, folder.name)
+            else:
+                yield folder
+
+    seen = set()
+    for folder in directories():
+        if folder in seen:
+            continue
+        seen.add(folder)
+        path = library_file(folder / name)
+        if path is not None:
+            yield path
+
+
 def _shortcut_info(path: Path) -> tuple[str | None, str | None]:
     """Read a .lnk; fail quietly without pywin32 or outside Windows."""
-    if not path.is_file() or os.name != "nt":
+    if os.name != "nt" or not _local_file(path):
         return None, None
     try:
         import win32com.client  # type: ignore
@@ -61,11 +136,14 @@ def _shortcut_info(path: Path) -> tuple[str | None, str | None]:
 
 
 def _shortcut_paths(product: str) -> list[Path]:
-    """@brief Enumerate all public desktop shortcuts for the product without pinning the release to 2024."""
+    """Enumerate local shortcuts outside MCP, where the Windows shell can resolve targets."""
+    workspace = sys.modules.get("workspace")
+    if workspace is not None and workspace.in_call():
+        # A local shortcut can trigger a network lookup during shell resolution.
+        return []
     paths = [SHORTCUTS[product]]
-    if PUBLIC_DESKTOP.is_dir():
-        for pattern in SHORTCUT_PATTERNS[product]:
-            paths.extend(PUBLIC_DESKTOP.glob(pattern))
+    for pattern in SHORTCUT_PATTERNS[product]:
+        paths.extend(_local_children(PUBLIC_DESKTOP, pattern))
     return _unique_paths(paths)
 
 
@@ -220,12 +298,8 @@ def _common_candidates(product: str) -> list[Path]:
                 Path(root / "Solidworks" / "SOLIDWORKS" / exe),
                 Path(root / "SOLIDWORKS Corp" / "SOLIDWORKS" / exe),
             ])
-            for pattern in (
-                f"{drive}/Solidworks*/SOLIDWORKS*/{exe}",
-                f"{drive}/SolidW*rks*/SOLIDWORKS*/{exe}",
-                f"{drive}/SOLIDWORKS Corp/SOLIDWORKS*/{exe}",
-            ):
-                candidates.extend(Path(p) for p in glob.glob(pattern))
+            for vendor in _local_children(Path(root), "SolidW*rks*"):
+                candidates.extend(folder / exe for folder in _local_children(vendor, "SOLIDWORKS*"))
     return candidates
 
 
@@ -233,7 +307,8 @@ def discover_installations(product: str, *, exists: Callable[[Path], bool] | Non
     """@brief Discover all installations and sort newest first."""
     if product not in {"solidworks",}:
         raise ValueError(f"Unsupported product: {product}")
-    exists = exists or Path.is_file
+    if exists is None:
+        exists = _local_file
     exe_name = "SLDWORKS.exe"
     candidates: list[dict[str, Any]] = []
     for shortcut in _shortcut_paths(product):

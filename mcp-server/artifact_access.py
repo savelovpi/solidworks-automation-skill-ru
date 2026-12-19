@@ -4,6 +4,7 @@ import json
 import mimetypes
 from pathlib import Path
 import re
+import time
 from uuid import uuid4
 
 from workspace import check_path
@@ -23,7 +24,7 @@ def record_outputs(directory, run, paths):
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
             records.append(dict(path=str(path), sizeBytes=stream.tell(), sha256=digest.hexdigest()))
-    ledger = {"artifacts": records}
+    ledger = {"created_at": time.time(), "artifacts": records}
     with target.open("x", encoding="utf-8") as file:
         json.dump(ledger, file)
     return ledger
@@ -31,6 +32,30 @@ def record_outputs(directory, run, paths):
 
 _ID = re.compile(r"^(mcp-[0-9a-f]{32})-([0-9]{1,5})$")
 MAX_INLINE = 8 * 1024 * 1024
+MAX_LEDGER = 4 * 1024 * 1024
+RETENTION_SECONDS = 72 * 3600
+
+
+def _load_ledger(file):
+    with check_path(file).open("rb") as stream:
+        raw = stream.read(MAX_LEDGER + 1)
+    if len(raw) > MAX_LEDGER:
+        raise ValueError("Artifact ledger too large.")
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or set(data) - {"created_at", "artifacts"}
+            or not isinstance(data.get("artifacts"), list) or not data["artifacts"]):
+        raise ValueError("Invalid artifact ledger.")
+    for record in data["artifacts"]:
+        if (not isinstance(record, dict) or set(record) != {"path", "sizeBytes", "sha256"}
+                or not isinstance(record["path"], str) or not Path(record["path"]).is_absolute()
+                or type(record["sizeBytes"]) is not int or record["sizeBytes"] < 0
+                or not re.fullmatch("[0-9a-f]{64}", str(record["sha256"]))):
+            raise ValueError("Invalid artifact record.")
+    created = data.get("created_at", file.stat().st_mtime)
+    if type(created) not in (int, float) or not 0 < created <= time.time():
+        raise ValueError("Invalid artifact timestamp.")
+    return data["artifacts"], created
+
 
 
 class ArtifactAccess:
@@ -38,6 +63,24 @@ class ArtifactAccess:
     def __init__(self, root, queue_dir):
         self.root = Path(root).expanduser().resolve()
         self.queue_dir = Path(queue_dir)
+
+    @classmethod
+    def for_project(cls, project):
+        return cls(project, project / ".solidworks" / "artifacts")
+
+    def prune(self):
+        directory = check_path(self.queue_dir)
+        if not directory.is_dir():
+            return
+        for file in directory.glob("mcp-*.ledger.json"):
+            if not re.fullmatch(r"mcp-[0-9a-f]{32}\.ledger\.json", file.name):
+                continue
+            try:
+                _, created = _load_ledger(file)
+                if created <= time.time() - RETENTION_SECONDS:
+                    check_path(file, write=True).unlink(missing_ok=True)
+            except (OSError, ValueError, RecursionError):
+                continue  # Leave unrecognized or inaccessible files alone.
 
     def _inside(self, path):
         """@brief Reject out-of-bounds reads through absolute paths, links, or ledger contents."""
@@ -74,28 +117,43 @@ class ArtifactAccess:
                 continue
         if not paths:
             return []
+        self.prune()
         run = "mcp-" + uuid4().hex
         ledger = record_outputs(self.queue_dir, run, paths)
         refs = []
         for index, item in enumerate(ledger["artifacts"]):
             artifact_id = f"{run}-{index}"
-            refs.append({"artifact_id": artifact_id, "uri": "cad-artifact://delivery/" + artifact_id,
+            refs.append({"artifact_id": artifact_id,
                 "name": Path(item["path"]).name, "size_bytes": item["sizeBytes"], "sha256": item["sha256"],
                 "mime_type": mimetypes.guess_type(item["path"])[0] or "application/octet-stream"})
         return refs
 
-    def read(self, artifact_id, offset=0, max_bytes=MAX_INLINE):
-        """@brief Bound reads and verify content hashes; clients cannot read arbitrary files via path arguments."""
+    def describe(self, artifact_id):
+        """Create a local approval snapshot. The path stays on the server."""
         match = _ID.fullmatch(str(artifact_id))
-        if not match or offset < 0 or not 1 <= max_bytes <= MAX_INLINE:
-            raise ValueError("Invalid artifact ID or byte range")
-        ledger = json.loads(ledger_path_for(self.queue_dir, match[1]).read_text(encoding="utf-8"))
-        items = ledger["artifacts"]
+        if not match:
+            raise ValueError("Invalid artifact ID")
+        file = ledger_path_for(self.queue_dir, match[1])
+        items, created = _load_ledger(file)
+        if created <= time.time() - RETENTION_SECONDS:
+            self.prune()
+            raise ValueError("Artifact ID expired.")
         index = int(match[2])
         if index >= len(items):
             raise ValueError("Unknown artifact ID")
         record = items[index]
         path = self._inside(record["path"])
+        return {"artifact_id": artifact_id, "path": str(path), "name": path.name,
+                "sha256": record["sha256"], "size_bytes": record["sizeBytes"]}
+
+    def read(self, artifact_id, offset=0, max_bytes=MAX_INLINE, *, expected=None):
+        """Read a bounded chunk from the exact delivery the operator reviewed."""
+        if offset < 0 or not 1 <= max_bytes <= MAX_INLINE:
+            raise ValueError("Invalid byte range")
+        record = self.describe(artifact_id)
+        if expected is not None and record != expected:
+            raise ValueError("Artifact changed after approval.")
+        path = Path(record["path"])
         # Hash and read through the same read-only handle to avoid reopening a raced path after validation.
         with path.open("rb") as stream:
             digest = hashlib.sha256()
@@ -103,7 +161,7 @@ class ArtifactAccess:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 size += len(chunk)
                 digest.update(chunk)
-            if digest.hexdigest() != record["sha256"] or size != record["sizeBytes"]:
+            if digest.hexdigest() != record["sha256"] or size != record["size_bytes"]:
                 raise ValueError("Artifact content changed. Review the delivery again.")
             if offset > size:
                 raise ValueError("Offset exceeds file size")

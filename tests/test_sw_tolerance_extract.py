@@ -64,6 +64,23 @@ def test_csv_prevents_overwrite_and_formula_interpretation(tmp_path):
         tool.write_csv([], output)
 
 
+@pytest.mark.parametrize("unsafe", [
+    "=1+2", "+2", "-3", "@name", "  =1", "\u00a0+2", "\tordinary", "\r\n@name",
+    "\x00=1", "\x1f-7", "\ufeff=2", "\u200b@part", "\uff1d2", "\uff0b2", "\uff0d2", "\uff20id",
+])
+def test_tolerance_csv_preserves_numeric_values_and_marks_hazardous_text(tmp_path, unsafe):
+    path = tmp_path / "tolerances.csv"
+    owner = 'Part "A", bracket\r\nsecond line'
+    tool.write_csv([{"name": unsafe, "owner": owner, "nominal": 0, "lower": -0.125, "upper": None}], path)
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        row, = csv.DictReader(stream)
+    assert row["name"] == "'" + unsafe
+    assert row["owner"] == owner
+    assert row["nominal"] == "0"
+    assert row["lower"] == "-0.125"
+    assert row["upper"] == ""
+
+
 def test_unknown_document_type_is_blocked():
     assert tool.extract_tolerances(SimpleNamespace(GetType=lambda: 99))["status"] == "blocked"
 

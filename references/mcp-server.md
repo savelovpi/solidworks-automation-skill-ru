@@ -11,4 +11,6 @@ See [local setup and approval](../mcp-server/README.md). In search mode, first c
 | Work on drawings | `solidworks_generate_drawing`, `solidworks_inspect_drawing`, `solidworks_review_drawing` |
 | Export | `solidworks_export_active`, `solidworks_batch_export_files`, `solidworks_export_assembly_bom` |
 
-Use absolute paths under the project root. For library inputs, request read-only access. Specify the expected document path and process for active-document operations whenever known. A rejected path, changed document or pending approval requires operator action. Do not try another transport or script.
+For a delivered file, call `solidworks_read_artifact` with just its `artifact_id` inside `params` for metadata. Leave `as_preview` unset unless the user requests the actual content. Previews and file chunks have a separate approval step. Never read a file in a shell to avoid that step.
+
+Use absolute local paths under the project root. For library inputs, request read-only access. Specify the expected document path and process for active-document operations whenever known. A rejected path, changed document or pending approval requires operator action. Do not try another transport or script.

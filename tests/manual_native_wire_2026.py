@@ -8,7 +8,6 @@ from pathlib import Path
 import sys
 import time
 import traceback
-import subprocess
 import pythoncom
 
 ROOT = Path(sys.argv[1]).resolve()
@@ -88,10 +87,7 @@ def prefs():
 
 def reject_native(request, reason):
     """@brief Require the real C# subprocess to reject incorrect PIDs/targets, beyond Python preflight alone."""
-    from scripts.cad_installation import discover_installation
-    install = Path(discover_installation("solidworks")["executable"]).parent
-    interop = next(p for p in [install / "api/redist", install] if (p / "SolidWorks.Interop.sldworks.dll").is_file())
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts/sw_native_wire.ps1"), "-InteropRoot", str(interop)], input=json.dumps(request), capture_output=True, encoding="utf-8", timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+    result = native._run_bridge(json.dumps(request), pid, timeout=30)
     # @brief Windows PowerShell error formatting may wrap English words; ignore layout whitespace in comparisons.
     assert result.returncode != 0 and "".join(reason.split()) in "".join(result.stderr.split()), result.stderr
     report["cases"].append({"guard": reason, "status": "pass"})

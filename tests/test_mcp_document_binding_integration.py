@@ -216,7 +216,11 @@ def test_stdio_default_task_mode_executes_without_per_tool_prompt(tmp_path):
                     })
                     assert not result.isError
                     assert json.loads(result.content[0].text)["status"] == "ok"
-                assert not ledger_dir.exists()
+                # Routine work creates dispatch history, with no grants or prompts.
+                assert (ledger_dir / "operations.sqlite3").is_file()
+                assert not (ledger_dir / "secret.key").exists()
+                assert not list((ledger_dir / "requests").iterdir())
+                assert not list((ledger_dir / "grants").iterdir())
 
     asyncio.run(run())
 
