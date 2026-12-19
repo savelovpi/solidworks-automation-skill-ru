@@ -1,5 +1,8 @@
-"""@brief P0-1.2 可复用入口、配置、隔离及 trace 的离线故障注入。"""
+"""Offline checks for workflow registration, runtime settings, isolation and traces."""
+import errno
 import json
+import stat
+from types import SimpleNamespace
 import os
 from pathlib import Path
 import sys
@@ -16,7 +19,7 @@ from test_solidworks_golden_mounting_bracket_2026 import make_evidence, load_cas
                                    {"connect_timeout_seconds": 999}, {"cleanup_timeout_seconds": True},
                                    {"material_database": "missing.sldmat"}, []])
 def test_runtime_config_cannot_change_acceptance_or_hide_missing_files(tmp_path, value):
-    """@brief 运行配置不允许改变用例、版本、容差或审批要求。"""
+    """Runtime settings cannot change the case, version, tolerances or approvals."""
     path = tmp_path / "runtime.json"
     path.write_text(json.dumps(value), encoding="utf-8")
     with pytest.raises((ValueError, TypeError)):
@@ -24,7 +27,7 @@ def test_runtime_config_cannot_change_acceptance_or_hide_missing_files(tmp_path,
 
 
 def test_relative_config_paths_are_relative_to_config_file(tmp_path):
-    """@brief 相对模板路径不依赖当前目录，缺省库路径从安装诊断推导。"""
+    """Resolve relative template paths from the configuration file."""
     (tmp_path / "part.prtdot").write_bytes(b"offline fixture")
     config = tmp_path / "config.json"
     config.write_text('{"part_template":"part.prtdot","connect_timeout_seconds":15}', encoding="utf-8")
@@ -34,15 +37,15 @@ def test_relative_config_paths_are_relative_to_config_file(tmp_path):
 
 
 def test_missing_dependency_is_explicitly_blocked(monkeypatch):
-    """@brief 缺失 COM 依赖不会自动安装或替代 CAD。"""
+    """Report missing COM modules without installing packages or starting CAD."""
     monkeypatch.setattr(support.importlib.util, "find_spec", lambda _: None)
     result = support.diagnose_runtime(support.load_runtime_config())
     assert result["status"] == "blocked" and "pythoncom" in result["blocked_reasons"]
 
 
 def test_invalid_runtime_config_preserves_report_without_calling_cad(tmp_path, monkeypatch):
-    """@brief 配置失败仍保留双状态报告和日志，且不得启动 CAD。"""
-    monkeypatch.setattr(golden, "run_cad", lambda *args: pytest.fail("不应调用 CAD"))
+    """Retain both report statuses and logs when configuration fails before CAD starts."""
+    monkeypatch.setattr(golden, "run_cad", lambda *args: pytest.fail("Unexpected CAD call"))
     report = golden.run_once(tmp_path / "run-01", "blocked", tmp_path / "missing.json")
     assert report["task_status"] == "blocked" and report["acceptance_status"] == "failed"
     assert (tmp_path / "run-01" / "run.log").is_file()
@@ -50,7 +53,7 @@ def test_invalid_runtime_config_preserves_report_without_calling_cad(tmp_path, m
 
 
 def test_registered_entry_rejects_unknown_code_and_preserves_default(monkeypatch):
-    """@brief 不允许指定任意模块；选择用例不能放宽其默认完成模式。"""
+    """Reject arbitrary modules and preserve the default completion requirement."""
     with pytest.raises(SystemExit) as error:
         entry.main(["--case", "../../untrusted.py"])
     assert error.value.code == 2
@@ -61,7 +64,7 @@ def test_registered_entry_rejects_unknown_code_and_preserves_default(monkeypatch
 
 
 def test_rerun_never_overwrites_existing_output(tmp_path):
-    """@brief 重复运行拒绝已有目录，保留原始文件且不会启动 CAD。"""
+    """Refuse existing output directories before starting CAD."""
     output = tmp_path / "existing"
     output.mkdir()
     sentinel = output / "user-file.txt"
@@ -73,7 +76,7 @@ def test_rerun_never_overwrites_existing_output(tmp_path):
 
 @pytest.mark.parametrize("fault", ["reorder", "wrong_run", "wrong_step", "extra_terminal", "different_verification"])
 def test_trace_faults_remain_failures_even_after_rehash(tmp_path, fault):
-    """@brief 重算哈希不能把乱序、串轮、错误步骤或多重终态变成有效 trace。"""
+    """Rehashing cannot repair reordered, mismatched or duplicate trace events."""
     output = tmp_path / "run-01"
     report = make_evidence(output)
     trace = output / "trace" / "events" / "run-01.jsonl"
@@ -94,20 +97,75 @@ def test_trace_faults_remain_failures_even_after_rehash(tmp_path, fault):
 
 
 def test_hardlink_report_cannot_overwrite_external_file(tmp_path):
-    """@brief 真正建立测试硬链接，证明正常封存和异常处理都保护外部文件。"""
+    """Check normal and error paths with a real hard link to a protected fixture."""
     output = tmp_path / "run-01"
     report = make_evidence(output)
     external = tmp_path / "protected.txt"
     external.write_text("preserve", encoding="utf-8")
     (output / "report.json").unlink()
-    os.link(external, output / "report.json")
+    try:
+        os.link(external, output / "report.json")
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EPERM, errno.ENOTSUP):
+            raise
+        pytest.skip(f"Hard link creation unavailable in this environment (errno {exc.errno})")
+    assert (output / "report.json").samefile(external)
     golden.finalize_report(output, report, load_case()[1], "blocked")
     assert external.read_text(encoding="utf-8") == "preserve"
     assert report["acceptance_status"] == "failed" and (output / "finalization_error.json").is_file()
 
 
+def test_report_with_multiple_links_fails_closed_even_without_link_privileges(tmp_path, monkeypatch):
+    """Exercise the rejection and error handler even if the OS forbids hard link creation."""
+    output = tmp_path / "run-01"
+    report = make_evidence(output)
+    protected = output / "report.json"
+    original_bytes = protected.read_bytes()
+    original_stat = Path.stat
+
+    def multiple_links(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if path != protected or kwargs.get("follow_symlinks") is False:
+            return result
+        fields = list(result)
+        fields[stat.ST_NLINK] = 2
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", multiple_links)
+    with pytest.raises(ValueError, match="EVIDENCE_HARDLINK_FORBIDDEN"):
+        support.safe_output_path(output, protected)
+    golden.finalize_report(output, report, load_case()[1], "blocked")
+    assert protected.read_bytes() == original_bytes
+    error = json.loads((output / "finalization_error.json").read_text(encoding="utf-8"))
+    assert report["acceptance_status"] == error["acceptance_status"] == "failed"
+    assert "EVIDENCE_HARDLINK_FORBIDDEN" in str(error["evidence_integrity"]["errors"])
+
+
+def test_native_installation_check_uses_only_local_diagnostics(tmp_path, monkeypatch):
+    """Use a simulated installation list and never invoke a live preflight."""
+    installations = [
+        {"version": "2027", "executable": "newer.exe"},
+        {"version": "2026", "executable": "target.exe"},
+    ]
+    discovery = SimpleNamespace(discover_installations=lambda product: installations)
+    monkeypatch.setitem(sys.modules, "scripts.cad_installation", discovery)
+
+    def fake_preflight(command, **kwargs):
+        assert command[3:] == ["scripts/sw_preflight.py", "--no-install"]
+        return SimpleNamespace(returncode=0, stdout="local check", stderr="")
+
+    monkeypatch.setattr(support.subprocess, "run", fake_preflight)
+    diagnostics = support.check_native_installation(tmp_path, tmp_path)
+    assert diagnostics["installations"]["solidworks"]["executable"] == "target.exe"
+    assert (tmp_path / "preflight.log").read_text(encoding="utf-8") == "local check"
+    assert json.loads((tmp_path / "doctor.log").read_text(encoding="utf-8")) == diagnostics
+    installations.pop()
+    with pytest.raises(RuntimeError, match="BLOCKED"):
+        support.check_native_installation(tmp_path, tmp_path)
+
+
 def test_link_and_escape_paths_are_rejected_before_io(tmp_path, monkeypatch):
-    """@brief 无需管理员创建符号链接权限，也可覆盖链接拒绝路径。"""
+    """Exercise link rejection even where symlink creation requires privileges."""
     root = tmp_path / "run"
     root.mkdir()
     with pytest.raises(ValueError):
@@ -120,7 +178,7 @@ def test_link_and_escape_paths_are_rejected_before_io(tmp_path, monkeypatch):
 
 
 def test_pid_reuse_with_distinct_creation_times_is_independent(tmp_path):
-    """@brief Windows 重用 PID 不能造成假失败，同一实例仍不允许冒充五轮。"""
+    """Distinguish reused PIDs by process start time across independent runs."""
     reports = [make_evidence(tmp_path / f"run-{i:02d}", pid=1000) for i in range(1, 6)]
     for i, report in enumerate(reports):
         report["process_created_at"] = f"2026-10-23T00:00:{i:02d}+00:00"
@@ -130,7 +188,7 @@ def test_pid_reuse_with_distinct_creation_times_is_independent(tmp_path):
 
 
 def test_trace_from_another_suite_with_same_folder_name_is_rejected(tmp_path):
-    """@brief 不同套件都叫 run-01 也不能互换 trace；实际入口使用随机唯一 ID。"""
+    """Reject a trace from another suite with the same run folder name."""
     for name in ("suite_a", "suite_b"):
         (tmp_path / name).mkdir()
     first = make_evidence(tmp_path / "suite_a" / "run-01", mutation=lambda r: r.update(trace_run_id="unique_a"))

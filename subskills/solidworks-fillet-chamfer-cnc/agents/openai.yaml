@@ -1,7 +1,7 @@
 interface:
-  display_name: "SolidWorks Fillet Chamfer CNC"
-  short_description: "Robust fillet/chamfer CNC part workflow"
-  default_prompt: "Use $solidworks-fillet-chamfer-cnc to build a SolidWorks CNC-style part with many fillets and chamfers reliably."
+  display_name: "SOLIDWORKS CNC Fillets and Chamfers"
+  short_description: "Review CNC fillets and chamfers"
+  default_prompt: "Use $solidworks-fillet-chamfer-cnc to plan a CNC mount and check wall thickness, edge counts and exact finish dimensions."
 
 policy:
-  allow_implicit_invocation: true
+  allow_implicit_invocation: false

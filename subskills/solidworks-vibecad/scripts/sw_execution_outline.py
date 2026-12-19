@@ -1,10 +1,4 @@
-#!/usr/bin/env python
-"""
-将 VibeCAD 设计计划转换为 SolidWorks 执行摘要。
-
-本脚本暂不直接调用 COM；它用于在正式建模前做工程门禁，明确每个计划步骤
-对应哪个 SolidWorks 自动化封装，以及哪些步骤需要人工确认或降级策略。
-"""
+"""Render a design plan as a review checklist without calling SOLIDWORKS."""
 from __future__ import annotations
 
 import argparse
@@ -13,14 +7,13 @@ from pathlib import Path
 
 
 API_MAP = {
-    "close_same_name_documents": "sw_session.SolidWorksSession.close",
     "new_part": "sw_session.SolidWorksSession.new_part",
     "base_plate": "sw_part.sketch_rectangle + sw_part.extrude_boss",
     "outer_fillet_and_chamfer": "FeatureFillet / InsertFeatureChamfer with edge.Select2",
     "pockets": "sw_part.sketch_rectangle or sketch_slot + extrude_cut",
     "through_holes": "sw_part.sketch_circle + extrude_cut",
     "counterbores": "sw_part.sketch_circle + shallow extrude_cut",
-    "threaded_holes": "solidworks-threaded-holes stable workflow",
+    "threaded_holes": "solidworks-threaded-holes review",
     "slots": "sw_part.sketch_slot + extrude_cut",
     "mouth_chamfers": "InsertFeatureChamfer with circle edge selection",
     "custom_properties": "model.Extension.CustomPropertyManager",
@@ -29,12 +22,10 @@ API_MAP = {
 
 
 def load_plan(path: Path) -> dict:
-    """读取设计计划 JSON。"""
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def build_outline(plan: dict) -> dict:
-    """生成执行摘要。"""
     steps = []
     for index, operation in enumerate(plan["operation_sequence"], start=1):
         steps.append(
@@ -42,7 +33,7 @@ def build_outline(plan: dict) -> dict:
                 "index": index,
                 "operation": operation,
                 "preferred_api": API_MAP.get(operation, "api_lookup_required"),
-                "status": "ready" if operation in API_MAP else "needs_api_lookup",
+                "status": "review" if operation in API_MAP else "needs_api_lookup",
             }
         )
 
@@ -59,12 +50,15 @@ def build_outline(plan: dict) -> dict:
 
     return {
         "source_part_family": plan["part_family"],
-        "execution_mode": "solidworks_com_serial",
-        "unit_policy": "plan uses mm; SolidWorks API receives meters via sw_connect.mm()",
+        "execution_mode": "offline_plan_only",
+        "unit_policy": "Dimensions use mm. Convert to meters at the SOLIDWORKS API boundary.",
         "steps": steps,
         "feature_gate": feature_gate,
         "review_gate": plan["review_plan"],
+        "assumptions": plan["assumptions"],
         "stop_conditions": [
+            "The requested operation is unavailable or unapproved in MCP",
+            "An output name already exists",
             "SolidWorks preflight fails",
             "required base geometry feature returns None",
             "save/export output file missing or zero bytes",
@@ -74,42 +68,44 @@ def build_outline(plan: dict) -> dict:
 
 
 def write_markdown(outline: dict) -> str:
-    """生成 Markdown 摘要。"""
+    """Render all plan data as indented text to avoid interpreting embedded Markdown."""
     lines = [
-        "# SolidWorks 执行摘要",
+        "# SOLIDWORKS modeling checklist",
         "",
-        f"- 零件族: `{outline['source_part_family']}`",
-        f"- 执行模式: `{outline['execution_mode']}`",
-        f"- 单位策略: {outline['unit_policy']}",
+        "This offline outline records proposed operations. Confirm MCP access before modeling.",
         "",
-        "## 步骤",
-        "",
+        outline["unit_policy"],
     ]
-    for step in outline["steps"]:
-        lines.append(
-            f"{step['index']}. `{step['operation']}` -> `{step['preferred_api']}` [{step['status']}]"
-        )
-    lines.extend(["", "## 特征门禁", ""])
-    for item in outline["feature_gate"]:
-        fallback = f"；降级：{item['fallback']}" if item["fallback"] else ""
-        lines.append(f"- `{item['feature']}` ({item['type']}), required={item['required']}{fallback}")
-    lines.extend(["", "## 停止条件", ""])
-    for condition in outline["stop_conditions"]:
-        lines.append(f"- {condition}")
+
+    def section(title, rows):
+        lines.extend(["", f"## {title}", ""])
+        for row in rows:
+            lines.extend("    " + line for line in row.splitlines())
+
+    section("Assumptions to confirm", outline["assumptions"])
+    section("Proposed operations", (
+        f"{s['index']}. {s['operation']} — {s['preferred_api']} [{s['status']}]" for s in outline["steps"]
+    ))
+    section("Features", (
+        f"{f['feature']} ({f['type']}, {'required' if f['required'] else 'optional'}) {f['fallback']}".rstrip()
+        for f in outline["feature_gate"]
+    ))
+    review = outline["review_gate"]
+    section("Expected outputs", review["expected_outputs"])
+    section("Review views", review["views"])
+    section("Checks", review["checks"])
+    section("Stop if any condition applies", outline["stop_conditions"])
     return "\n".join(lines) + "\n"
 
 
 def main() -> int:
-    """命令行入口。"""
-    parser = argparse.ArgumentParser(description="生成 SolidWorks 执行摘要")
-    parser.add_argument("--plan", type=Path, required=True, help="设计计划 JSON")
-    parser.add_argument("--out", type=Path, required=True, help="输出 Markdown 路径")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-
-    outline = build_outline(load_plan(args.plan))
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(write_markdown(outline), encoding="utf-8")
-    print(str(args.out))
+    checklist = write_markdown(build_outline(load_plan(args.plan)))
+    with args.out.open("x", encoding="utf-8") as file:
+        file.write(checklist)
     return 0
 
 

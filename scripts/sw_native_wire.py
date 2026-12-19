@@ -1,11 +1,11 @@
-"""带显式目标与证据的原生圆截面路径、STEP 导入和组件替换。"""
+"""Automate native wire features, STEP imports and component replacements with an explicit target."""
 from __future__ import annotations
 import json, math, os, subprocess
 from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-# @brief 允许最大合法规格通过标准输入传输，同时限制本机子进程的请求体积。
+# @brief Permit the largest valid specification on stdin while bounding local subprocess request size.
 MAX_NATIVE_REQUEST_BYTES = 1024 * 1024
 
 class Strict(BaseModel):
@@ -66,7 +66,7 @@ class DeleteInput(Target):
 
 
 def invoke_native(sw, target, action, **values):
-    """仅由 MCP 在持锁期间调用；不提供任意代码或方法执行。"""
+    """Use fixed operations under the MCP host lock. Do not accept scripts or method names."""
     from scripts.sw_connect import get_com_member as get
     from scripts.cad_installation import discover_installation
     expected=Path(target)
@@ -74,6 +74,9 @@ def invoke_native(sw, target, action, **values):
     model=get(sw,'ActiveDoc')
     if model is None or os.path.normcase(os.path.abspath(get(model,'GetPathName')))!=os.path.normcase(os.path.abspath(str(expected))):
         raise ValueError('Active document target mismatch')
+    if action in {"build", "exclude", "replace"} and not values.get("dry_run"):
+        if get(model, "IsOpenedReadOnly") != 0:
+            raise ValueError("Cannot modify a read-only document.")
     install=Path(discover_installation('solidworks')['executable']).parent
     interop=next((p for p in [install/'api/redist',install] if (p/'SolidWorks.Interop.sldworks.dll').is_file()),None)
     if not interop: raise FileNotFoundError('Installed SOLIDWORKS PIA not found')
@@ -86,7 +89,7 @@ def invoke_native(sw, target, action, **values):
 
 
 def _unverified_host_payload(sw):
-    """@brief 主机年份不在已验证版本内时返回 blocked；读取失败不阻断既有流程。"""
+    """Block known host years outside the validated range. An unknown revision remains inconclusive."""
     try:
         from scripts.sw_connect import get_sw_version
         from scripts.capabilities import load_capabilities, verified_years
@@ -107,15 +110,15 @@ def _unverified_host_payload(sw):
         "retryable": False,
         "manual_review_required": True,
         "message": (
-            f"原生 wire 工具依赖版本相关的 PIA/宿主行为，SolidWorks {int(year)}"
-            f"（RevisionNumber={info.get('revision')}）不在已验证版本 {years} 内，已阻止执行。"
-            "请在已验证版本上复测，或人工审查后再尝试。"
+            f"Native wire operations depend on a version-specific PIA. SOLIDWORKS {int(year)} "
+            f"(revision {info.get('revision')}) falls outside the verified years {years}. "
+            "Execution blocked. Retest on a verified release or review manually."
         ),
     }
 
 
 def register_tools(mcp, connect, run_locked, response_enum):
-    """注册固定操作集，沿用宿主进程绑定与操作锁。"""
+    """Bind the fixed operation set to the current process and the host lock."""
     def run(params,action,**values):
         def op():
             sw,_=connect(wait_seconds=1)
@@ -125,36 +128,36 @@ def register_tools(mcp, connect, run_locked, response_enum):
             return invoke_native(sw,params.expected_document_path,action,**values)
         return run_locked(op,response_enum(params.response_format))
 
-    @mcp.tool(name='solidworks_inspect_native_geometry',annotations={'readOnlyHint':True,'destructiveHint':False})
+    @mcp.tool(name='solidworks_inspect_native_geometry',title='Inspect native geometry',annotations={'openWorldHint':False,'readOnlyHint':True,'destructiveHint':False})
     def inspect(params:Target)->str:
-        """读取实体名称、包围盒、体积、错误和组件变换，不保存。"""
+        """Read body names, bounding boxes, volume, feature errors and component transforms without saving."""
         return run(params,'inspect')
 
-    @mcp.tool(name='solidworks_build_round_sweeps',annotations={'readOnlyHint':False,'destructiveHint':False})
+    @mcp.tool(name='solidworks_build_round_sweeps',title='Build round sweeps',annotations={'openWorldHint':False,'readOnlyHint':False,'destructiveHint':False})
     def build(params:BuildInput)->str:
-        """创建原生方程路径圆截面扫描及矩形拉伸；严格规格，无任意表达式，不保存。"""
+        """Build round sweeps on equation curves and rectangular extrusions from a validated specification. Leaves the document unsaved."""
         path=Path(params.spec_path)
         if not path.is_absolute(): raise ValueError('Absolute spec path required')
         spec=BuildSpec.model_validate_json(path.read_text(encoding='utf-8-sig'))
         return run(params,'build',dry_run=params.dry_run,spec=spec.model_dump())
 
-    @mcp.tool(name='solidworks_import_step_part',annotations={'readOnlyHint':False,'destructiveHint':False})
+    @mcp.tool(name='solidworks_import_step_part',title='Import STEP part',annotations={'openWorldHint':False,'readOnlyHint':False,'destructiveHint':False})
     def import_step(params:ImportInput)->str:
-        """导入 STEP 为新多实体零件，保存到新文件并恢复导入选项；不改源文件。"""
+        """Import STEP as a new multibody part and restore import options. Requires a new SLDPRT path."""
         src,dst=Path(params.step_path),Path(params.output_path)
         if not src.is_absolute() or not src.is_file() or src.suffix.lower() not in {'.step','.stp'}: raise ValueError('Existing absolute STEP path required')
         if not dst.is_absolute() or dst.exists() or dst.suffix.lower()!='.sldprt' or not dst.parent.is_dir(): raise ValueError('New absolute SLDPRT path in existing directory required')
         return run(params,'import',step_path=str(src),output_path=str(dst))
 
-    @mcp.tool(name='solidworks_replace_component_preserving_transform',annotations={'readOnlyHint':False,'destructiveHint':False})
+    @mcp.tool(name='solidworks_replace_component_preserving_transform',title='Replace component preserving transform',annotations={'openWorldHint':False,'readOnlyHint':False,'destructiveHint':True})
     def replace(params:ReplaceInput)->str:
-        """按精确实例名替换一个固定组件，保留变换并校验其余组件；不保存。"""
+        """Replace one fixed occurrence by its exact instance name. Verify transforms and other occurrences. Leaves the document unsaved."""
         path=Path(params.replacement_path)
         if not path.is_absolute() or not path.is_file() or path.suffix.lower() not in {'.sldprt','.sldasm'}: raise ValueError('Existing absolute native component required')
         return run(params,'replace',component_name=params.component_name,replacement_path=str(path),configuration=params.configuration)
 
-    @mcp.tool(name='solidworks_exclude_reviewed_bodies',annotations={'readOnlyHint':False,'destructiveHint':False})
+    @mcp.tool(name='solidworks_exclude_reviewed_bodies',title='Exclude reviewed bodies',annotations={'openWorldHint':False,'readOnlyHint':False,'destructiveHint':True})
     def exclude(params:DeleteInput)->str:
-        """通过原生删除实体特征排除明确指定的实体，保留可编辑历史，不保存。"""
+        """Add a native Delete Body feature for the listed bodies. Preserve editable history and leave the document unsaved."""
         if len(set(params.body_names))!=len(params.body_names): raise ValueError('Duplicate body name')
         return run(params,'exclude',body_names=params.body_names,feature_name=params.feature_name)

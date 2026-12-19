@@ -1,0 +1,7 @@
+interface:
+  display_name: "SOLIDWORKS VibeCAD"
+  short_description: "Plan a parametric motor mount"
+  default_prompt: "Use $solidworks-vibecad to draft an offline motor mount plan and list dimensions that require confirmation."
+
+policy:
+  allow_implicit_invocation: false

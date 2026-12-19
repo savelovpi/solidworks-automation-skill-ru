@@ -1,13 +1,4 @@
-"""
-SolidWorks 实体身份层：面 → PersistentReference ID / 特征 / 曲面语义 + 逐面 GLB 预览。
-
-SW2026 真机契约（见 tests/test_sw_identity.py 与真机实验）：
-- 持久引用基线必须在“最终路径重开后的文档”上采集；SaveAs 到新路径后，
-  内存文档的 ID 空间要到下一次保存重开才与文件一致。
-- 同一文档内，ID 在 ForceRebuild3、参数修改（Dimension.SetSystemValue3，单位米）、
-  保存与重开下保持稳定；孔等特征面在参数变化后 ID 不变、几何参数随之更新。
-- GetTessTriangles(True) 返回米；False 返回毫米。CylinderParams 等曲面参数为米。
-"""
+"""Map SOLIDWORKS faces to persistent references and tessellation data."""
 from __future__ import annotations
 
 import argparse
@@ -35,7 +26,7 @@ SURFACE_PARAMS = {
 
 
 class IdentityExtractionError(RuntimeError):
-    """@brief 无法从模型提取稳定的面身份。"""
+    """Stable face identity could not be obtained."""
 
 
 def _face_pid(extension: Any, face: Any) -> bytes:
@@ -45,9 +36,9 @@ def _face_pid(extension: Any, face: Any) -> bytes:
     elif isinstance(value, (list, tuple)) and value:
         data = bytes(bytearray(int(item) & 0xFF for item in value))
     else:
-        raise IdentityExtractionError("面缺少持久引用 ID")
+        raise IdentityExtractionError("Face lacks a persistent reference ID")
     if not data:
-        raise IdentityExtractionError("面持久引用 ID 为空")
+        raise IdentityExtractionError("Persistent face reference ID is empty")
     return data
 
 
@@ -74,7 +65,7 @@ def _surface_info(face: Any) -> tuple[str, list[float] | None]:
 
 
 def _face_triangles(face: Any) -> list[float]:
-    """米制三角面片；True 失败时回退 False（毫米）并换算。"""
+    """Read triangles in meters and retry with the alternate tessellation flag if necessary."""
     value = get_com_member(face, "GetTessTriangles", True)
     if value:
         return [float(item) for item in value]
@@ -85,7 +76,7 @@ def _face_triangles(face: Any) -> list[float]:
 
 
 def _component_matrix(component: Any) -> list[float] | None:
-    """@brief 组件变换矩阵；SW ArrayData = 3x3 旋转(row-major, 0..8) + 平移(9..11)。"""
+    """Convert SOLIDWORKS ArrayData into a component transform."""
     try:
         transform = get_com_member(component, "Transform2")
         data = [float(value) for value in get_com_member(transform, "ArrayData")]
@@ -110,7 +101,7 @@ def _apply_matrix(matrix: list[float] | None, x: float, y: float, z: float) -> t
 
 
 def _compose_matrix(parent: list[float] | None, child: list[float] | None) -> list[float] | None:
-    """@brief 组合组件变换：world = parent(child(x))。"""
+    """Compose parent and child transforms in model order."""
     if parent is None:
         return child
     if child is None:
@@ -175,7 +166,7 @@ def _walk_component_faces(
 
 
 def _iter_face_sources(model: Any) -> Iterable[tuple[Any, Any, list[float] | None, str, str]]:
-    """@brief 零件直接取面；装配体递归顶层/嵌套组件并按复合变换输出。"""
+    """Collect part faces directly or traverse transformed assembly components recursively."""
     try:
         bodies = get_com_member(model, "GetBodies2", 0, True) or []
     except Exception:
@@ -191,11 +182,7 @@ def _iter_face_sources(model: Any) -> Iterable[tuple[Any, Any, list[float] | Non
 
 
 def collect_identity(model: Any) -> dict[str, Any]:
-    """@brief 提取全部实体的面身份与逐面网格（米制、非索引三角形）。
-
-    零件直接采集；装配体遍历顶层零件组件，面 PID 来自组件文档，几何按组件
-    变换到装配空间，并记录组件名/路径。嵌套装配体暂不支持（跳过）。
-    """
+    """Extract face identities and per-face triangles in meters from all bodies."""
     faces: list[dict[str, Any]] = []
     positions: list[float] = []
     normals: list[float] = []
@@ -244,7 +231,7 @@ def collect_identity(model: Any) -> dict[str, Any]:
             record["vertexCount"] = len(face_ids) - start
         faces.append(record)
     if not faces:
-        raise IdentityExtractionError("模型没有可用的实体面（空零件或仅草图）")
+        raise IdentityExtractionError("No solid faces available (Empty part or sketch only)")
     zs = positions[2::3]
     bounds = None
     if zs:
@@ -267,7 +254,7 @@ def collect_identity(model: Any) -> dict[str, Any]:
 
 
 def write_identity_glb(path: str | Path, identity: Mapping[str, Any]) -> dict[str, Any]:
-    """@brief 把逐面网格写成 GLB（POSITION/NORMAL/_FACEID=_faces[].faceIndex）。"""
+    """Write the face mesh as a GLB with positions and triangle indices."""
     positions = [float(value) for value in identity["positions"]]
     normals = [float(value) for value in identity["normals"]]
     face_ids = [float(value) for value in identity["faceIds"]]
@@ -290,7 +277,7 @@ def write_identity_glb(path: str | Path, identity: Mapping[str, Any]) -> dict[st
 
     vertex_count = len(positions) // 3
     if vertex_count == 0 or vertex_count != len(face_ids):
-        raise IdentityExtractionError("网格顶点为空或与面 ID 数量不一致")
+        raise IdentityExtractionError("Mesh vertices missing or face ID counts differ")
     xs, ys, zs = positions[0::3], positions[1::3], positions[2::3]
     pos_accessor = add_accessor(positions, 5126, "VEC3", vertex_count, [[min(xs), min(ys), min(zs)], [max(xs), max(ys), max(zs)]])
     nrm_accessor = add_accessor(normals, 5126, "VEC3", vertex_count)
@@ -323,7 +310,7 @@ def write_identity_glb(path: str | Path, identity: Mapping[str, Any]) -> dict[st
 
 
 def identity_mapping(identity: Mapping[str, Any], glb_path: str | Path) -> dict[str, Any]:
-    """@brief 生成前端拾取用的映射清单（faceIndex → PID/特征/曲面）。"""
+    """Associate triangle ranges with persistent face identities for picking."""
     faces = [
         {
             "faceIndex": face["faceIndex"],
@@ -349,7 +336,7 @@ def identity_mapping(identity: Mapping[str, Any], glb_path: str | Path) -> dict[
 
 
 def export_identity(model: Any, output_dir: str | Path, stem: str = "identity") -> dict[str, Any]:
-    """@brief 导出 `<stem>.glb` + `<stem>.mapping.json`，返回可并入任务清单的字段。"""
+    """Export the GLB and matching face map under the same stem."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     identity = collect_identity(model)
@@ -372,11 +359,11 @@ def export_identity(model: Any, output_dir: str | Path, stem: str = "identity") 
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="导出 SolidWorks 面身份 GLB + 映射清单")
+    parser = argparse.ArgumentParser(description="Export SolidWorks face identity GLB + mapping manifest")
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--stem", default="identity")
-    parser.add_argument("--file", type=Path, help="要打开的 SLDPRT；省略则使用当前文档")
-    parser.add_argument("--version", default=None, help="SolidWorks 版本 ProgID 年份，如 2026")
+    parser.add_argument("--file", type=Path, help="File to open SLDPRT. Defaults to the active document")
+    parser.add_argument("--version", default=None, help="SolidWorks versions ProgID year, for example 2026")
     args = parser.parse_args(argv)
     sw = connect_solidworks(version=args.version)
     if isinstance(sw, tuple):
@@ -386,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         model = get_com_member(sw, "ActiveDoc")
         if model is None:
-            raise SystemExit("没有活动文档；请用 --file 指定 SLDPRT")
+            raise SystemExit("No active document. Use --file to specify SLDPRT")
     result = export_identity(model, args.out_dir, args.stem)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0

@@ -1,4 +1,4 @@
-"""手动真机验收：创建临时四孔板并保持用户已有文档。需 SolidWorks 2026。"""
+"""Solidworks drilling panel live regression."""
 from __future__ import annotations
 
 import importlib.util
@@ -10,7 +10,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from scripts.design_rule_check import build_drc_report
 from scripts.sw_connect import get_com_member, mm
 from scripts.sw_document_data import set_custom_properties
 from scripts.sw_file_rename import collect_entries, plan_renames
@@ -31,7 +30,7 @@ def load_panel_module():
 
 
 def set_test_tolerance(model):
-    """仅在本次创建的测试件上设置已知双向公差。"""
+    """Set test tolerance."""
     def optional(owner, name, *args):
         try:
             return get_com_member(owner, name, *args)
@@ -47,14 +46,14 @@ def set_test_tolerance(model):
         if dimension is not None:
             tolerance = optional(dimension, "Tolerance")
             if tolerance is None:
-                raise RuntimeError("测试尺寸没有公差对象")
+                raise RuntimeError("Missing tolerance object")
             tolerance.Type = 2  # swTolBILAT
-            # SW2026 实测 SetValues2 在此尺寸返回 false；先验证旧 API 返回值。
+
             if not tolerance.SetValues(-0.00005, 0.0001):
-                raise RuntimeError("无法设置测试公差")
+                raise RuntimeError("Cannot set test tolerance")
             return
         feature = optional(feature, "GetNextFeature")
-    raise RuntimeError("未找到可设置的测试尺寸")
+    raise RuntimeError("No suitable test dimension")
 
 
 def main():
@@ -70,18 +69,18 @@ def main():
             sketch_rectangle(model, 0, 0, mm(80), mm(60))
             fully_define_sketch(model)
         if extrude_boss(model, ref, mm(20), direction=False) is None:
-            raise RuntimeError("基体拉伸失败")
+            raise RuntimeError("Base extrusion failed")
         with sketch(model, "Front Plane") as ref:
             for x, y in coordinates:
                 sketch_circle(model, mm(x), mm(y), mm(5))
             fully_define_sketch(model)
         if extrude_cut(model, ref, 0, direction=True) is None:
-            raise RuntimeError("四孔切除失败")
+            raise RuntimeError("Four-hole cut failed")
         set_test_tolerance(model)
         if not set_custom_properties(model, {"part_no": "demo_001"})["success"]:
-            raise RuntimeError("测试属性写入或回读失败")
+            raise RuntimeError("Property write or readback failed")
         if not session.save(model, str(model_path)):
-            raise RuntimeError("保存测试件失败")
+            raise RuntimeError("Could not save test part")
         session.close(model=model)
         model = session.open(str(model_path), read_only=True, silent=True)
         original_title = str(get_com_member(model, "GetTitle") or "")
@@ -89,50 +88,44 @@ def main():
             entries = collect_entries(reader, output, ["part_no"])
             plan = plan_renames(entries, "{part_no}")
             if len(plan) != 1 or plan[0]["new_name"].casefold() != "demo_001.sldprt" or plan[0]["status"] != "planned":
-                raise AssertionError(f"改名预览不符: {plan}")
+                raise AssertionError(f"Rename preview differs. {plan}")
         if original_title not in [str(get_com_member(doc, "GetTitle") or "") for doc in session._documents()]:
-            raise AssertionError("改名预览关闭了此前打开的模型")
+            raise AssertionError("Preview closed an existing model")
         measured = collect_geometry_measurements(model)
         if measured.get("errors"):
-            raise RuntimeError(f"B-Rep 回读失败: {measured['errors']}")
+            raise RuntimeError(f"B-rep verification failed. {measured['errors']}")
         tolerance_report = extract_tolerances(model)
         bilateral = [row for row in tolerance_report["rows"] if row["tolerance_type"] == "bilateral"]
         if len(bilateral) != 1 or abs(bilateral[0]["upper"] - 0.1) > 1e-8 or abs(bilateral[0]["lower"] + 0.05) > 1e-8:
-            raise AssertionError(f"公差回读不符: {bilateral}")
+            raise AssertionError(f"Tolerance differs. {bilateral}")
         snapshot = panel.snapshot_holes_from_model(model)
         holes = snapshot["holes"]
         actual = {(round(h.x, 2), round(h.y, 2), round(h.diameter, 2)) for h in holes}
         expected = {(float(x), float(y), 10.0) for x, y in coordinates}
         if len(holes) != 4 or actual != expected:
-            raise AssertionError(f"孔径或孔位不符: {actual}")
+            raise AssertionError(f"Hole diameter or position differs. {actual}")
         candidate = panel.analyze_model(model)
         if candidate["status"] != "review_required" or candidate["analysis"]["gdt"]:
-            raise AssertionError("候选分析错误地声明通过或猜测公差")
-        if not any("近似包围盒" in text for text in candidate["analysis"]["limitations"]):
-            raise AssertionError("未标明 GetPartBox 的近似边界限制")
+            raise AssertionError("Candidate analysis reported success or guessed tolerances")
+        if not any("approximate" in text for text in candidate["analysis"]["limitations"]):
+            raise AssertionError("GetPartBox approximation is not documented")
         if Path(candidate["drawingSpec"]["sourceModel"]).resolve() != model_path.resolve():
-            raise AssertionError("候选规格引用了错误的模型")
-        document = {
-            "documentId": "live-plate", "units": "mm",
-            "features": [{"id": hole.id, "type": "hole", "parameters": {
-                "diameter": hole.diameter, "x": hole.x, "y": hole.y,
-                "edgeDistance": min(40 - abs(hole.x), 30 - abs(hole.y)),
-            }} for hole in holes],
-        }
-        report = build_drc_report(document)
-        if report["status"] not in ("review_required", "warning") or report["summary"]["fail"]:
-            raise AssertionError(f"DRC 结果异常: {report['summary']}")
+            raise AssertionError("Candidate refers to wrong model")
+        # Check the measured circular cuts against the 80 by 60 mm fixture.
+        clearances = [min(40 - abs(h.x), 30 - abs(h.y)) - h.diameter / 2 for h in holes]
+        if min(clearances) <= 0:
+            raise AssertionError(f"Hole crosses a plate edge. Clearances in mm: {clearances}")
         review, review_path = run_review(model, str(output / "review"), basename="plate", expected_outputs=[str(model_path)])
         if review.get("evaluation", {}).get("status") != "pass":
-            raise AssertionError("测试件自动审查未通过")
+            raise AssertionError("Test part failed review")
         session.close(model=model)
         after = [str(get_com_member(doc, "GetTitle") or "") for doc in session._documents()]
         if any(title not in after for title in before):
-            raise AssertionError("用户已有文档消失")
+            raise AssertionError("User document disappeared")
         print(json.dumps({
             "test_dir": str(output), "existing_documents_preserved": len(before),
             "holes": sorted(actual), "normal_axis": snapshot["normalAxis"],
-            "drc_status": report["status"], "review_status": review.get("evaluation", {}).get("status"),
+            "minimum_edge_clearance_mm": min(clearances), "review_status": review.get("evaluation", {}).get("status"),
             "linear_tolerance_mm": {"lower": bilateral[0]["lower"], "upper": bilateral[0]["upper"]},
             "rename_preview": plan[0]["new_name"],
             "review_report": str(review_path),

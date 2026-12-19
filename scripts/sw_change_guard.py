@@ -1,10 +1,4 @@
-"""
-变更守护：模型/图纸快照与差异影响分析（实体级）。
-
-快照在“最终路径重开后的文档”上采集（见 sw_identity 契约）。比较时按面 PID
-识别新增/删除/参数变化，推导受影响的孔、视图与交付物；本模块只做判定，
-不自动改图，所有变化都要求人工复核。
-"""
+"""Track changes to models and drawings using identity snapshots and specifications."""
 from __future__ import annotations
 
 import argparse
@@ -33,7 +27,7 @@ DIAMETER_PATTERN = re.compile(r"[ØΦ]\s*([0-9]+(?:\.[0-9]+)?)")
 
 
 class ChangeSnapshotError(RuntimeError):
-    """@brief 快照或比较输入不完整。"""
+    """The snapshot or comparison input is incomplete."""
 
 
 def sha256_file(path: str | Path | None) -> str:
@@ -87,7 +81,7 @@ def _parse_diameter(specification: Any) -> float | None:
 
 
 def spec_semantics(spec: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    """@brief 固化 DrawingSpec 的孔与尺寸语义，用于把模型变化映射到具体 ID。"""
+    """Record how holes and dimensions are linked in the drawing specification."""
     if not isinstance(spec, Mapping):
         return None
     holes = []
@@ -135,7 +129,7 @@ def _match_hole_requirement(center_mm: list[float], radius_mm: float, holes: lis
 
 
 def drawing_view_index(spec: Mapping[str, Any]) -> dict[str, Any]:
-    """@brief 从 DrawingSpec 提取视图依赖：标准视图 + sections/details。"""
+    """Extract view dependencies from the drawing specification."""
     views = dict(spec.get("views") or {})
     standard = [key for key in ("front", "top", "bottom", "left", "right", "isometric") if key in views]
     sections = [
@@ -157,9 +151,9 @@ def build_snapshot(
     spec: Mapping[str, Any] | None = None,
     outputs: Iterable[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-    """@brief 构造可持久化的变更快照（模型身份 + spec 摘要 + 交付物摘要）。"""
+    """Build a serializable snapshot of model identity and drawing dependencies."""
     if not identity.get("faces"):
-        raise ChangeSnapshotError("身份数据为空，不能建立变更快照")
+        raise ChangeSnapshotError("Identity data missing, Cannot create a change snapshot")
     spec_content = dict(spec) if spec is not None else None
     if spec_content is None and spec_path and Path(spec_path).is_file():
         spec_content = json.loads(Path(spec_path).read_text(encoding="utf-8"))
@@ -210,7 +204,7 @@ def _center_distance(a: Mapping[str, Any], b: Mapping[str, Any]) -> float:
 
 
 def _match_faces_by_signature(old_faces: list[dict[str, Any]], new_faces: list[dict[str, Any]]):
-    """@brief 路径变化时的几何签名匹配：按特征+曲面分桶，桶内按最近距离配对。"""
+    """Match geometry by feature and surface signature when paths change."""
     buckets: dict[tuple[str, str], tuple[list, list]] = {}
     for face in old_faces:
         buckets.setdefault((face.get("feature", ""), face.get("surface", "unknown")), ([], []))[0].append(face)
@@ -230,7 +224,7 @@ def _match_faces_by_signature(old_faces: list[dict[str, Any]], new_faces: list[d
 
 
 def _match_holes_by_feature(old_holes: dict[str, dict], new_holes: dict[str, dict]):
-    """@brief 路径变化时的孔配对：同特征内按最近孔心匹配。"""
+    """Pair holes by the nearest center within each feature when paths change."""
     old_by_feature: dict[str, list[dict]] = {}
     new_by_feature: dict[str, list[dict]] = {}
     for hole in old_holes.values():
@@ -272,7 +266,7 @@ def compare_snapshots(
     spec_path: str | Path | None = None,
     spec: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """@brief 对比快照与当前模型身份，输出受影响孔/视图/交付物与原因。"""
+    """Compare current model identity with the snapshot and list affected holes and views."""
     old_identity = before.get("model", {}).get("identity", {})
     old_faces = _index_faces(old_identity)
     new_faces = _index_faces(identity)
@@ -286,7 +280,7 @@ def compare_snapshots(
         except OSError:
             path_changed = old_model_path != new_model_path
 
-    # 路径变化时 PID 全部失效（PID 含文件身份），改用几何签名匹配避免全量增删误报。
+
     if path_changed:
         matched_added, matched_removed, face_pairs = _match_faces_by_signature(
             list(old_faces.values()), list(new_faces.values())
@@ -373,22 +367,22 @@ def compare_snapshots(
     reasons = []
     if path_changed:
         reasons.append({"code": "MODEL_PATH_CHANGED", "severity": "review",
-                        "message": "模型路径已变化，持久 ID 失效，已按几何签名匹配；请确认后重建快照基线"})
+                        "message": "Model path changed, Persistent ID is invalid, Matched by geometry signature. Confirm before rebuilding the baseline"})
     if model_sha_changed:
-        reasons.append({"code": "MODEL_FILE_CHANGED", "severity": "review", "message": "模型文件哈希已变化"})
+        reasons.append({"code": "MODEL_FILE_CHANGED", "severity": "review", "message": "Model file hash changed"})
     if added_faces:
-        reasons.append({"code": "FACE_ADDED", "severity": "review", "message": f"新增 {len(added_faces)} 个面"})
+        reasons.append({"code": "FACE_ADDED", "severity": "review", "message": f"Added {len(added_faces)} faces"})
     if removed_faces:
-        reasons.append({"code": "FACE_REMOVED", "severity": "blocking", "message": f"删除 {len(removed_faces)} 个面，引用这些面的标注可能失效"})
+        reasons.append({"code": "FACE_REMOVED", "severity": "blocking", "message": f"Removed {len(removed_faces)} faces. Associated annotations may be invalid"})
     if hole_changes:
-        reasons.append({"code": "HOLE_CHANGED", "severity": "review", "message": f"{len(hole_changes)} 个孔的位置或半径变化"})
+        reasons.append({"code": "HOLE_CHANGED", "severity": "review", "message": f"{len(hole_changes)} hole positions or radii changed"})
     if affected_dimensions:
         reasons.append({"code": "DIMENSIONS_AFFECTED", "severity": "review",
-                        "message": "尺寸绑定孔变化: " + "、".join(item["id"] for item in affected_dimensions)})
+                        "message": "Hole changed for a bound dimension: " + ", ".join(item["id"] for item in affected_dimensions)})
     if changed and not hole_changes:
-        reasons.append({"code": "SURFACE_CHANGED", "severity": "review", "message": f"{len(changed)} 个面的几何参数变化"})
+        reasons.append({"code": "SURFACE_CHANGED", "severity": "review", "message": f"{len(changed)} faces changed geometry"})
     if spec_changed:
-        reasons.append({"code": "SPEC_CHANGED", "severity": "review", "message": "DrawingSpec 已变化"})
+        reasons.append({"code": "SPEC_CHANGED", "severity": "review", "message": "DrawingSpec has changed"})
 
     views = before.get("spec", {}).get("views")
     if not views and spec:
@@ -439,17 +433,17 @@ def compare_snapshots(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="CAD 变更快照 / 影响分析")
+    parser = argparse.ArgumentParser(description="CAD Change snapshot / impact analysis")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    snap = sub.add_parser("snapshot", help="为当前零件建立变更快照")
+    snap = sub.add_parser("snapshot", help="Capture a snapshot of the current part")
     snap.add_argument("--file", type=Path, required=True)
     snap.add_argument("--spec", type=Path)
     snap.add_argument("--out", type=Path, required=True)
     snap.add_argument("--output", type=Path, nargs="*", default=[])
     snap.add_argument("--version")
 
-    cmp_parser = sub.add_parser("compare", help="比较快照与当前文件")
+    cmp_parser = sub.add_parser("compare", help="Compare the snapshot with the current file")
     cmp_parser.add_argument("--before", type=Path, required=True)
     cmp_parser.add_argument("--file", type=Path, required=True)
     cmp_parser.add_argument("--spec", type=Path)

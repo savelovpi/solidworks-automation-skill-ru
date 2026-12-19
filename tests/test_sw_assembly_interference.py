@@ -1,4 +1,4 @@
-"""装配干涉报告无 COM 门禁测试。"""
+"""Check Sw assembly interference regression."""
 from __future__ import annotations
 
 from scripts.sw_assembly import get_interference_detection

@@ -1,9 +1,4 @@
-"""
-SolidWorks 预览身份包：一次导出 GLB + 面映射 + preview.json 清单。
-
-供应用执行器在交付阶段调用；清单字段与 CadPreview 读取约定一致：
-manifest.identityMapping 指向映射 JSON，应用会自动启用面拾取与剖切工具。
-"""
+"""Create a SOLIDWORKS preview with persistent face identities."""
 from __future__ import annotations
 
 import argparse
@@ -29,7 +24,7 @@ def build_preview_manifest(
     sha256: str = "",
     limitations: list[str] | None = None,
 ) -> dict[str, Any]:
-    """@brief 生成 CadPreview 可读的预览清单（identityMapping 为同目录文件名）。"""
+    """Build a preview manifest from the exported geometry and mapping."""
     mapping = Path(bundle["mapping"])
     glb = Path(bundle["glb"])
     return {
@@ -54,14 +49,14 @@ def export_preview_bundle(
     *,
     sha256: str = "",
 ) -> dict[str, Any]:
-    """@brief 导出身份包并写 preview.json，返回产物记录。"""
+    """Export identity data and write preview.json."""
     out_dir = Path(out_dir)
     bundle = export_identity(model, out_dir, stem)
     manifest = build_preview_manifest(
         source_path,
         bundle,
         sha256=sha256,
-        limitations=["面身份映射用于预览与变更定位，不代替工程图审核"],
+        limitations=["Face identity mapping supports previews and change detection, Drawing review is still required"],
     )
     manifest_path = out_dir / f"{stem}.preview.json"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -81,7 +76,7 @@ def export_preview_bundle(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="导出 SolidWorks 预览身份包（GLB+映射+清单）")
+    parser = argparse.ArgumentParser(description="Export SolidWorks Preview bundle (GLB+mapping+manifest)")
     parser.add_argument("--file", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--stem", default=None)

@@ -1,29 +1,15 @@
-# 装配体与运动配合参考
+# Assembly and Motion Mate Reference
 
-## 官方资料入口
+> These examples describe the underlying API. For agent actions, use only enabled [local MCP tools](mcp-server.md) and observe their path and approval checks. If a capability is unavailable, report the limitation.
 
-- AddMate5: `https://help.solidworks.com/2023/english/api/sldworksapi/solidworks.interop.sldworks~solidworks.interop.sldworks.iassemblydoc~addmate5.html`
-- GetModelDoc2: `https://help.solidworks.com/2019/english/api/sldworksapi/solidworks.interop.sldworks~solidworks.interop.sldworks.icomponent2~getmodeldoc2.html`
-- GetCorresponding: `https://help.solidworks.com/2019/English/api/sldworksapi/solidworks.interop.sldworks~solidworks.interop.sldworks.icomponent2~getcorresponding.html`
-- IsCylinder / CylinderParams: `https://help.solidworks.com/2021/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISurface~IsCylinder.html`、`https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISurface~CylinderParams.html`
-- Gear Mates: `https://help.solidworks.com/2024/English/solidworks/sldworks/t_Gear_Mates_SWassy.htm`
-- Hinge Mates: `https://help.solidworks.com/2023/english/SolidWorks/sldworks/t_hinge_mates.htm`
-- Mate Controller: `https://help.solidworks.com/2024/english/Solidworks/sldworks/c_assembly_mate_controller.htm`
+## Adding components
 
-## 添加组件
+Prefer `add_component()` in `scripts/sw_assembly.py`. With localized SW2024 and pywin32,
+`AddComponent4()` may return `None` without an exception. The wrapper first tries the
+eight-argument `AddComponent5()` signature and falls back to `AddComponent4()`. If both return null, it silently opens the part
+in the SOLIDWORKS session, reactivates the assembly and retries `AddComponent5()`.
 
-优先复用 `scripts/sw_assembly.py` 的 `add_component()`。SW2024 中文版 + pywin32 下，
-`AddComponent4()` 可能无异常但返回 `None`；当前封装会优先走 `AddComponent5()` 的
-8 参数签名，失败后再回退 `AddComponent4()`。若两者都返回空，封装会自动把零件
-静默打开到 SolidWorks 会话、重新激活装配体，再重试 `AddComponent5()`。
-
-```python
-from sw_assembly import add_component
-
-component = add_component(asm_model, r"E:\parts\base.SLDPRT", x=0, y=0, z=0)
-```
-
-底层稳定调用：
+#### Stable underlying call
 
 ```python
 component = asm_model.AddComponent5(
@@ -31,62 +17,50 @@ component = asm_model.AddComponent5(
 )
 ```
 
-`AddComponent4` / `AddComponent5` 失败时，先检查零件文件是否真实存在、装配体是否为活动文档、零件是否已保存到磁盘；必要时先打开零件再切回装配体。真实回归验证：
+If insertion fails, check that the component is saved, its path is allowed and the intended assembly is active.
 
-```powershell
-py -3.13 tests\solidworks_add_component_regression.py --output-dir C:\CADAutomationWorkbench\solidworks_add_component_regression
-```
+## Workflow for moving assemblies
 
-## 运动型装配工作流
+1. Generate and save each part first. Close only task-created documents after saving and verifying their identity.
+2. Create the assembly and insert the base, bearing housings, shafts, gears, covers and other components.
+3. Call `resolve_component(component)` before reading a component's features or faces. Lightweight/suppressed components can make `GetModelDoc2()` return `None`.
+4. Map part reference planes, cylindrical faces or sketch entities into assembly context with `IComponent2.GetCorresponding()`, then select with `Select2()`.
+5. Fixed parts can be locked by coincident or distance mates on three reference planes. Do not lock rotating parts this way.
+6. Use concentric shaft/hole mates with `lock_rotation=False` to retain axial rotation.
+7. Couple gears with Gear Mate, selecting axes, bore cylinders, cylindrical faces or axis entities and supplying the tooth-count ratio.
+8. A cover hinge can use a concentric mate plus one planar coincident/distance mate to retain one rotational DOF. For Motion analysis, prefer the official GUI Hinge Mate or higher-level MateFeatureData API.
+9. Traverse MateGroup subfeatures after creation to verify real mates in the tree. A preview animation only proves scripted movement, not that the assembly is draggable.
+10. Export multiple preview views with `sw_review.py`, then manually drag a free part in SOLIDWORKS to verify motion.
 
-1. 先生成并保存每个零件，尽量关闭不再编辑的零件文档，避免 SolidWorks 打开的文档过多。
-2. 新建装配体，添加底座、轴承座、轴、齿轮、上盖等组件。
-3. 对所有需要读特征或面的组件先调用 `resolve_component(component)`；轻化/压缩组件会让 `GetModelDoc2()` 返回 `None`。
-4. 用 `IComponent2.GetCorresponding()` 将零件内部基准面、圆柱面或草图实体映射到装配体上下文，再用 `Select2()` 选择。
-5. 固定件可以用三基准面重合或距离 Mate 锁死；旋转件不要用三基准面完全锁死。
-6. 轴/孔用同心 Mate，`lock_rotation=False`，保留绕轴旋转自由度。
-7. 齿轮联动用 Gear Mate；选择齿轮轴线、孔圆柱面、圆柱面或轴实体，按齿数传入比例。
-8. 上盖铰链可用同心 Mate 加一个平面重合/距离 Mate 表达一条旋转自由度；若需要 Motion 分析，优先在 GUI 中用官方 Hinge Mate 或用更高阶 MateFeatureData API 生成。
-9. 创建后遍历 MateGroup 子特征，确认真实 Mate 写入特征树；预览动画只说明脚本能驱动，不等同于可在软件里拖动。
-10. 最后运行 `sw_review.py` 导出多视角预览图，并在 SolidWorks 中手动拖动一个自由件验证运动。
+## AddMate5 arguments
 
-## 在线工程经验摘要
-
-- 官方 Mechanical Mates 文档强调：Gear Mate 只强制两个组件绕所选轴按比例相对转动；Hinge Mate 的效果等价于同心配合加重合配合，并可限制角度。
-- GoEngineer 的 Mate 教程把 Mate 理解为零部件之间的几何约束；机械配合用于齿轮、齿条、螺旋、万向节等运动关系，不等同于接触仿真：`https://www.goengineer.com/blog/introduction-to-solidworks-mates`
-- CodeStack 的轻化组件示例说明 `GetModelDoc2()` 对轻化/压缩组件会返回空，可通过解析或静默打开引用模型兜底：`https://www.codestack.net/solidworks-api/document/assembly/components/lightweight-get-model-doc/`
-- CAD Booster 的 GetCorresponding 文章强调 part context 与 assembly context 不能混用；能拿对象引用时优先用 `GetCorresponding()` + `Select2()`，少依赖坐标点击：`https://cadbooster.com/entities-and-getcorresponding-in-the-solidworks-api/`
-- 轻化组件导致 `GetModelDoc2()` 返回空是高频坑；做 Mate 前先解析组件，不要把 `None` 当作“零件没有特征”。
-
-## AddMate5 参数
-
-SolidWorks 2015+ 的 `AddMate5` 是 15 参数签名，Python COM 下 by-ref 错误码必须用 `VARIANT` 包装：
+SOLIDWORKS 2015+ `AddMate5` has 15 arguments. Python COM requires a `VARIANT` wrapper for the by-reference error code.
 
 ```python
 errors = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
 mate = asm_model.AddMate5(
     mate_type,          # swMateType_e
-    align,              # swMateAlign_e，常用 0=Aligned
+    align,              # swMateAlign_e; commonly 0=Aligned
     flip,               # bool
-    distance,           # 距离配合值，单位米
-    distance_upper,     # 距离上限；无限制时等于 distance
-    distance_lower,     # 距离下限；无限制时等于 distance
-    gear_num,           # Gear Mate 分子
-    gear_den,           # Gear Mate 分母
-    angle,              # 角度，单位弧度
-    angle_upper,        # 角度上限
-    angle_lower,        # 角度下限
+    distance,           # Distance mate value in meters
+    distance_upper,     # Upper distance limit; equal to distance when unlimited
+    distance_lower,     # Lower distance limit; equal to distance when unlimited
+    gear_num,           # Gear Mate numerator
+    gear_den,           # Gear Mate denominator
+    angle,              # Angle in radians
+    angle_upper,        # Upper angle limit
+    angle_lower,        # Lower angle limit
     for_positioning_only,
-    lock_rotation,      # 同心配合是否锁定旋转
-    width_mate_option,  # Width Mate 选项
+    lock_rotation,      # Whether the concentric mate locks rotation
+    width_mate_option,  # Width Mate option
     errors,
 )
 ```
 
-优先复用 `scripts/sw_assembly.py`：
+Prefer wrappers in `scripts/sw_assembly.py`.
 
 ```python
-from sw_assembly import (
+from scripts.sw_assembly import (
     add_concentric_mate_by_cylinders,
     add_gear_mate_by_cylinders,
     collect_mate_feature_summary,
@@ -116,40 +90,38 @@ add_gear_mate_by_cylinders(
 print(collect_mate_feature_summary(asm))
 ```
 
-## 配合类型枚举
+## Mate type enums
 
-本机 SW 2024 `SolidWorks.Interop.swconst.dll` 验证过的常用值：
+Common values from the SW 2024 `SolidWorks.Interop.swconst.dll`.
 
-| 值 | 名称 | 说明 |
+| Value | Name | Description |
 |---:|---|---|
-| 0 | `swMateCOINCIDENT` | 重合 |
-| 1 | `swMateCONCENTRIC` | 同心 |
-| 2 | `swMatePERPENDICULAR` | 垂直 |
-| 3 | `swMatePARALLEL` | 平行 |
-| 4 | `swMateTANGENT` | 相切 |
-| 5 | `swMateDISTANCE` | 距离 |
-| 6 | `swMateANGLE` | 角度 |
-| 10 | `swMateGEAR` | 齿轮 |
-| 11 | `swMateWIDTH` | 宽度 |
-| 16 | `swMateLOCK` | 锁定 |
-| 22 | `swMateHINGE` | 铰链 |
+| 0 | `swMateCOINCIDENT` | Coincident |
+| 1 | `swMateCONCENTRIC` | Concentric |
+| 2 | `swMatePERPENDICULAR` | Perpendicular |
+| 3 | `swMatePARALLEL` | Parallel |
+| 4 | `swMateTANGENT` | Tangent |
+| 5 | `swMateDISTANCE` | Distance |
+| 6 | `swMateANGLE` | Angle |
+| 10 | `swMateGEAR` | Gear |
+| 11 | `swMateWIDTH` | Width |
+| 16 | `swMateLOCK` | Lock |
+| 22 | `swMateHINGE` | Hinge |
 
-组件压缩状态常用值：
+#### Common component suppression states
 
-| 值 | 名称 | 说明 |
+| Value | Name | Description |
 |---:|---|---|
-| 0 | `swComponentSuppressed` | 压缩 |
-| 1 | `swComponentLightweight` | 轻化 |
-| 2 | `swComponentFullyResolved` | 完全解析 |
-| 3 | `swComponentResolved` | 解析 |
-| 4 | `swComponentFullyLightweight` | 完全轻化 |
+| 0 | `swComponentSuppressed` | Suppressed |
+| 1 | `swComponentLightweight` | Lightweight |
+| 2 | `swComponentFullyResolved` | Fully resolved |
+| 3 | `swComponentResolved` | Resolved |
+| 4 | `swComponentFullyLightweight` | Fully lightweight |
 
-## 选择与装配体上下文
-
-稳定顺序：
+## Selection and assembly context
 
 ```python
-from sw_assembly import (
+from scripts.sw_assembly import (
     get_component_feature,
     get_assembly_entity,
     find_component_by_name,
@@ -162,27 +134,25 @@ component_b = find_component_by_name(asm, "bearing")
 resolve_component(component_a)
 resolve_component(component_b)
 
-feature_a = get_component_feature(component_a, ["前视基准面", "Front Plane"])
-feature_b = get_component_feature(component_b, ["前视基准面", "Front Plane"])
+feature_a = get_component_feature(component_a, ["Front Plane"])
+feature_b = get_component_feature(component_b, ["Front Plane"])
 entity_a = get_assembly_entity(component_a, feature_a)
 entity_b = get_assembly_entity(component_b, feature_b)
 
 select_entities_for_mate(asm, entity_a, entity_b, mark=1)
 ```
 
-注意事项：
+- Resolve components before selecting entities. `SetSuppression2()` may clear the selection set.
+- Use `Select2(False, 1)` for the first entity and append the second with `Select2(True, 1)`.
+- Before creating a mate, check `SelectionManager.GetSelectedObjectCount2(-1) == 2`.
+- Gear and ordinary mates usually use selection mark `1`. Width Mate uses `16`, Cam-Follower uses `8`.
 
-- 先解析组件，再选择实体；`SetSuppression2()` 可能清空选择集。
-- 第一个实体用 `Select2(False, 1)`，第二个实体用 `Select2(True, 1)` 追加。
-- 创建 Mate 前检查 `SelectionManager.GetSelectedObjectCount2(-1) == 2`。
-- Gear Mate、普通 Mate 选择标记通常用 `1`；Width Mate 用 `16`，Cam-Follower 用 `8`。
+## Identifying cylindrical faces
 
-## 圆柱面识别
-
-轴、孔、齿轮轴线常通过最大圆柱面识别：
+Shafts, bores and gear axes are often identified by the largest cylindrical face.
 
 ```python
-from sw_assembly import find_largest_cylinder_face
+from scripts.sw_assembly import find_largest_cylinder_face
 
 face = find_largest_cylinder_face(
     gear_component,
@@ -191,7 +161,7 @@ face = find_largest_cylinder_face(
 )
 ```
 
-底层逻辑：
+#### Underlying logic
 
 ```python
 bodies = part.GetBodies2(0, False)
@@ -200,44 +170,38 @@ for body in bodies:
         surface = face.GetSurface()
         if surface.IsCylinder:
             params = surface.CylinderParams
-            radius = params[6]  # 单位米
+            radius = params[6]  # Meters
 ```
 
-## 可以在软件里操作吗
+## Can the assembly be manipulated interactively?
 
-可以，但前提是装配体里有真实 Mate 且没有被过约束：
+Interactive motion requires actual mates and the intended remaining degrees of freedom.
 
-- 在 SolidWorks 打开 `.SLDASM`。
-- 使用 `移动零部件` / `Move Component` 拖动轴、齿轮或上盖。
-- 如果 Gear Mate 正确，拖动一个齿轮绕轴旋转时，另一个齿轮会按比例反向/同向联动。
-- 如果拖不动，优先检查：零件是否固定、同心 Mate 是否勾了 Lock Rotation、是否额外用平面 Mate 把旋转件锁死、Mate 是否报错或过定义。
+- Open the `.SLDASM` in SOLIDWORKS.
+- Use `Move Component` to drag a shaft, gear or cover.
+- With a correct Gear Mate, rotating one gear around its axis drives the other at the defined ratio and direction.
+- If dragging fails, check fixed parts, concentric Lock Rotation, extra planar mates locking a rotating part, and mate errors/overdefinition.
 
-脚本生成的 GIF/预览视频只能证明“可以被驱动到多个位置”；真正可交互要靠 SolidWorks Mate 求解器和自由度。
+A scripted GIF/video proves only that components can be driven to multiple positions. Actual interactivity depends on the SOLIDWORKS mate solver and remaining DOFs.
 
-## 干涉与运动边界
+## Interference and motion limits
 
-Gear Mate 不负责防止齿轮实体穿透；它只建立旋转比例关系。需要几何安全时：
+Gear Mate does not prevent gear solids from penetrating each other. It defines only their rotation ratio. For critical clearances, inspect actual geometry.
 
-- 用 `InterferenceDetection` 或 GUI 中的干涉检查验证。
-- 用 Limit Angle / Limit Distance 限制行程。
-- 用 Mate Controller 保存几个关键位置并生成 Motion Study 动画。
+- Verify using `InterferenceDetection` or the GUI interference check.
+- Restrict travel with Limit Angle / Limit Distance.
+- Save key positions in Mate Controller and generate a Motion Study animation.
 
 ```python
-from scripts.sw_measure import inspect_interference
-
-result = inspect_interference(asm)
-print(result["status"], result["interference_count"], result["items"])
-# status=blocked 或 count=None 是证据未知，不能解释为零干涉。
+interference = asm.InterferenceDetection
+interference.TreatSubAssembliesAsComponents = False
+interference.TreatCoincidenceAsInterference = False
+interference.Done()
+count = interference.GetInterferenceCount()
 ```
 
-原生对象为 `IAssemblyDoc.InterferenceDetectionManager`；`GetInterferences()` 执行计算，
-必须在读取数量、干涉体积和组件之后才调用 `Done()` 释放管理器。零干涉不能单独证明装配正确。
-多零件结构 Golden 的 Mate、约束状态、自由度和交付验收规范见
-[P0-2 双指夹爪验收](../docs/architecture/real-golden-parallel-gripper-acceptance.md)。
+## Large assemblies
 
-## 大型装配体建议
-
-- 超过 20 个零件时，分批生成零件，保存后关闭文档，再统一装配。
-- 添加组件前确认所有路径存在，失败组件要记录清单。
-- 自动化脚本中关闭不必要的图形刷新；最终恢复、重建、导出预览。
-- 文档太多或 COM 报内部错误时，先 `CloseAllDocuments(False)`；仍不稳定再重启 SolidWorks 主进程。
+- For large assemblies, prepare saved components in batches. Record failed insertions.
+- Verify paths, restore graphics updates after each operation, rebuild and inspect the resulting views.
+- If COM becomes unstable, pause. Preserve open user documents and unsaved work.

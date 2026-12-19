@@ -1,4 +1,4 @@
-"""PDF 视觉 Diff 回归测试（PyMuPDF + Pillow）。"""
+"""Regression tests for visual PDF comparisons using PyMuPDF and Pillow."""
 import json
 import sys
 from pathlib import Path
@@ -50,7 +50,7 @@ def test_moved_geometry_produces_regions_and_images(tmp_path):
     page = report["pages"][0]
     assert page["status"] == "changed"
     assert page["diffRatio"] > 0
-    assert page["regions"], "应至少检测到一个差异区块"
+    assert page["regions"], "Expected at least one changed region."
     region = page["regions"][0]
     assert len(region["bboxPx"]) == 4 and len(region["bboxMm"]) == 4
     assert region["blocks"] >= 1

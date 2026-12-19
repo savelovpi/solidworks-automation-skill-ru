@@ -1,4 +1,4 @@
-"""2026 原生符号写入/重开矩阵；仅验证 API 表达，不证明测试公差的设计合理性。"""
+"""Test native symbol persistence in SOLIDWORKS 2026. Sample tolerances exercise the API only."""
 from pathlib import Path
 import argparse
 import shutil
@@ -16,7 +16,7 @@ from scripts.sw_rename_copy import _sha256
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("drawing", type=Path, help="已有测试图纸（须包含 A 基准和圆孔）")
+    parser.add_argument("drawing", type=Path, help="Existing test drawing containing datum A and a round hole.")
     args = parser.parse_args()
     source = args.drawing.resolve(strict=True)
     original_hash = _sha256(source)

@@ -1,6 +1,4 @@
-"""
-SolidWorks 工程图操作工具
-"""
+"""Create, inspect and export native SOLIDWORKS drawings."""
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -17,17 +15,28 @@ except ImportError:
 pythoncom, _win32com, VARIANT = import_com_dependencies()
 
 
+# See swDwgPaperSizes_e. A4 uses separate codes for landscape and portrait.
 PAPER_SIZES = {
-    "A4": {"code": 5, "width_m": 0.297, "height_m": 0.210},
-    "A3": {"code": 6, "width_m": 0.420, "height_m": 0.297},
-    "A2": {"code": 7, "width_m": 0.594, "height_m": 0.420},
-    "A1": {"code": 8, "width_m": 0.841, "height_m": 0.594},
-    "A0": {"code": 9, "width_m": 1.189, "height_m": 0.841},
+    "A4": {"code": 6, "width_m": 0.297, "height_m": 0.210},
+    "A3": {"code": 8, "width_m": 0.420, "height_m": 0.297},
+    "A2": {"code": 9, "width_m": 0.594, "height_m": 0.420},
+    "A1": {"code": 10, "width_m": 0.841, "height_m": 0.594},
+    "A0": {"code": 11, "width_m": 1.189, "height_m": 0.841},
 }
+ESKD_PAPER_SIZES = {**PAPER_SIZES, "A4": {"code": 7, "width_m": 0.210, "height_m": 0.297}}
+
+
+def drawing_paper_sizes(standard):
+    if standard == "ESKD":
+        return ESKD_PAPER_SIZES
+    if standard == "ISO":
+        return PAPER_SIZES
+    raise ValueError("Select ESKD or ISO.")
+
 
 STANDARD_DRAWING_SCALES = (10.0, 5.0, 2.0, 1.0, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01)
 
-# 通用生成器可自动布局的标准视图；isometric 只做轴测表达，不参与投影对齐。
+# Isometric views do not participate in orthographic alignment.
 VIEW_KEYS = ("front", "top", "bottom", "left", "right", "isometric")
 VIEW_ORIENTATION_NAMES = {
     "front": "*Front",
@@ -37,21 +46,21 @@ VIEW_ORIENTATION_NAMES = {
     "right": "*Right",
     "isometric": "*Isometric",
 }
-# 本地化 SolidWorks（如中文界面）的 CreateDrawViewFromModelView3 只认本地视图名；
-# 中文 SW2026 真机确认 *Front/*Top/*Isometric 等英文名返回 None。
+# CreateDrawViewFromModelView3 can require localized names.
+# Keep the native aliases when English names return no view.
 VIEW_CREATE_NAME_ALIASES = {
-    "front": ("*前视",),
-    "top": ("*上视", "*俯视"),
-    "bottom": ("*下视", "*仰视"),
-    "left": ("*左视",),
-    "right": ("*右视",),
-    "isometric": ("*等轴测", "*轴测"),
+    "front": ("*\u524d\u89c6",),
+    "top": ("*\u4e0a\u89c6", "*\u4fef\u89c6"),
+    "bottom": ("*\u4e0b\u89c6", "*\u4ef0\u89c6"),
+    "left": ("*\u5de6\u89c6",),
+    "right": ("*\u53f3\u89c6",),
+    "isometric": ("*\u7b49\u8f74\u6d4b", "*\u8f74\u6d4b"),
 }
-# 等轴测包围盒：宽约为 (W+D)*cos30°，高约为 H+(W+D)*sin30°。
+# Estimate isometric extents from the 30-degree projection.
 ISO_WIDTH_FACTOR = 0.866
 ISO_HEIGHT_FACTOR = 0.5
 
-# SolidWorks.Interop.swconst.swAlignDimensionType_e（SW2026 Interop 反射确认）。
+# SOLIDWORKS 2026 Interop swAlignDimensionType_e values.
 ALIGN_DIMENSION_TYPES = {
     "auto_arrange": 0,
     "space_evenly": 1,
@@ -64,7 +73,7 @@ ALIGN_DIMENSION_TYPES = {
 }
 
 # SolidWorks.Interop.swconst.swAutoInsertCenterMarkTypes_e
-# （SW2026 Interop 反射与官方 API 帮助交叉确认）。
+# These values correspond to the SOLIDWORKS 2026 type library.
 AUTO_CENTER_MARK_TARGETS = {
     "holes": 1,
     "fillets": 2,
@@ -73,7 +82,7 @@ AUTO_CENTER_MARK_TARGETS = {
 
 
 def _safe_member(obj, name, *args, default=None):
-    """@brief 读取工程图 COM 成员，失败时返回默认值。"""
+    """Read a drawing COM member and return the default on failure."""
     if obj is None:
         return default
     try:
@@ -84,7 +93,7 @@ def _safe_member(obj, name, *args, default=None):
 
 
 def _as_sequence(value):
-    """@brief 统一 COM 数组、元组和单对象返回值。"""
+    """Normalize a COM array, tuple or single object to a list."""
     if value is None:
         return []
     if isinstance(value, (list, tuple)):
@@ -93,7 +102,7 @@ def _as_sequence(value):
 
 
 def _normalise_box(value):
-    """@brief 将 COM Outline/GetBox 数组统一为二维边界框。"""
+    """Convert an Outline or GetBox array into a 2D bounding box."""
     if isinstance(value, dict) and {"left", "bottom", "right", "top"} <= set(value):
         try:
             x1, y1, x2, y2 = (float(value[key]) for key in ("left", "bottom", "right", "top"))
@@ -119,13 +128,13 @@ def _normalise_box(value):
 
 
 def _annotation_box(owner):
-    """@brief 读取尺寸、注释或表格注解的二维包围盒。"""
+    """Read the 2D bounds of a dimension, note or table annotation."""
     annotation = _safe_member(owner, "GetAnnotation") or owner
     return _normalise_box(_safe_member(annotation, "GetBox"))
 
 
 def _view_display_dimensions(view):
-    """@brief 兼容数组接口与链式接口，返回视图中的真实 DisplayDimension。"""
+    """Read DisplayDimension objects through array or linked-list APIs."""
     dimensions = _as_sequence(_safe_member(view, "GetDisplayDimensions", default=[]))
     if dimensions:
         return dimensions
@@ -137,16 +146,12 @@ def _view_display_dimensions(view):
 
 
 def auto_arrange_drawing_dimensions(drawing_model, *, spacing_m=0.01, mode="auto_arrange") -> dict:
-    """@brief 使用 SolidWorks 官方 AlignDimensions 对每个视图的尺寸自动排列。
-
-    该接口只负责 SolidWorks 自身的尺寸布局，不提供尺寸文字包围盒，也不能证明最终
-    图面无重叠。调用后仍必须导出 PDF/BMP 做视觉复核。
-    """
+    """Align dimensions per view using AlignDimensions. Check the exported PDF or BMP for overlaps because the API omits text bounds."""
     spacing, spacing_valid = _finite_positive(spacing_m, 0.01)
     if not spacing_valid or spacing > 0.1:
-        raise ValueError("spacing_m 必须是 (0, 0.1] 米范围内的有限数值。")
+        raise ValueError("spacing_m must be a finite value greater than zero and at most 0.1 m.")
     if mode not in ALIGN_DIMENSION_TYPES:
-        raise ValueError(f"未知尺寸排列模式: {mode}")
+        raise ValueError(f"Unknown dimension layout mode: {mode}")
     extension = _safe_member(drawing_model, "Extension")
     if extension is None or not hasattr(extension, "AlignDimensions"):
         return {
@@ -225,12 +230,12 @@ def auto_arrange_drawing_dimensions(drawing_model, *, spacing_m=0.01, mode="auto
         "manual_review_required": True,
         "retryable": bool(failed_results),
         "error_code": error_code,
-        "limitations": ["官方排列接口不返回文字包围盒；排列后仍需 PDF/BMP 目视复核。"],
+        "limitations": ["The alignment API does not return text bounds. Inspect the PDF or BMP after alignment."],
     }
 
 
 def _finite_positive(value, default):
-    """@brief 将 COM 数值转成有限正数，否则使用保守默认值。"""
+    """Return a finite positive COM value or a conservative default."""
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -241,7 +246,7 @@ def _finite_positive(value, default):
 
 
 def _dimension_text_evidence(display_dimension) -> dict:
-    """@brief 收集尺寸文字片段；不伪造 SolidWorks 最终格式化文本。"""
+    """Collect the text fragments available from SOLIDWORKS."""
     parts = []
     for index, label in ((0, "all"), (1, "prefix"), (2, "suffix"), (3, "callout_above"), (4, "callout_below")):
         value = str(_safe_member(display_dimension, "GetText", index, default="") or "")
@@ -254,8 +259,8 @@ def _dimension_text_evidence(display_dimension) -> dict:
         rendered_value_available = True
     else:
         explicit = [item["text"] for item in parts if item["kind"] != "all"]
-        # GetText() 在 SW2026 常只返回用户前后缀，不返回格式化后的主尺寸值。
-        # 用 8 个等宽字符作为主值占位，避免把空字符串估成零宽度。
+        # GetText can return only user prefixes and suffixes in SOLIDWORKS 2026.
+        # Reserve eight characters for a missing primary value.
         lines = ["".join(explicit) + "0000.000"]
         source = "explicit_parts_plus_conservative_value_placeholder" if explicit else "conservative_value_placeholder"
         rendered_value_available = False
@@ -268,11 +273,7 @@ def _dimension_text_evidence(display_dimension) -> dict:
 
 
 def estimate_dimension_text_box(display_dimension, *, padding_m=None) -> dict:
-    """@brief 用 IAnnotation 锚点和 ITextFormat 保守估算尺寸文字边界。
-
-    SW2026 没有尺寸文字的原生 bounding-box API。本函数输出任意旋转文字都能
-    被覆盖的轴对齐外接方框，并明确标记 ``source=estimated``；不能作为原生几何证据。
-    """
+    """Estimate a rotation-independent text box from the annotation anchor and text format. Report it as estimated evidence."""
     annotation = _safe_member(display_dimension, "GetAnnotation")
     position = _as_sequence(_safe_member(annotation, "GetPosition", default=[]))
     try:
@@ -303,7 +304,7 @@ def estimate_dimension_text_box(display_dimension, *, padding_m=None) -> dict:
     lines = text["estimation_lines"] or ["0000.000"]
 
     def line_units(line):
-        """@brief 估算单行字宽；中文和全角字符按一个字高计。"""
+        """Estimate a line width, treating full-width glyphs as one character height."""
         units = 0.0
         for character in line or " ":
             units += 1.0 if ord(character) > 0xFF else 0.62
@@ -314,7 +315,7 @@ def estimate_dimension_text_box(display_dimension, *, padding_m=None) -> dict:
     estimated_width = max_units * char_height * width_factor * spacing_factor
     estimated_height = line_count * char_height * 1.25
     padding = max(0.001, char_height * 0.4) if padding_m is None else max(0.0, float(padding_m))
-    # 尺寸文字角度未由 API 暴露；使用矩形对角线作为任意旋转下的方形包络。
+    # Use the rectangle diagonal as the side of a square enclosing any text rotation.
     half_extent = math.hypot(estimated_width, estimated_height) / 2.0 + padding
     box = None
     if position_available:
@@ -353,80 +354,47 @@ def estimate_dimension_text_box(display_dimension, *, padding_m=None) -> dict:
         "padding_m": padding,
         "orientation_assumption": "unknown_angle_conservative_square_envelope",
         "limitations": [
-            "SolidWorks 2026 IAnnotation 不提供尺寸文字原生包围盒",
-            "主尺寸格式化值可能不由 GetText 返回，缺失时使用保守占位宽度",
-            "估算只能用于碰撞风险筛查，最终交付仍需 PDF/BMP 目视复核",
+            "SOLIDWORKS 2026 IAnnotation does not expose native dimension text bounds.",
+            "GetText can omit the formatted primary value. A conservative placeholder width is used when it is missing.",
+            "These estimates only flag possible overlaps. Inspect the final PDF or BMP before delivery.",
         ],
     }
 
 
-def select_drawing_template(candidates, *, paper_size="A3", require_gbt=True) -> dict:
-    """@brief 从本机候选中选择图幅匹配且具有 GB/T 标识的图框模板。
+def select_drawing_template(candidates=None, *, paper_size="A3", standard="ESKD", projection="first_angle", bom=False):
+    """Select the exact configured format. Caller-supplied path lists are unsupported."""
+    from scripts.drawing_spec import resolve_drawing_templates
 
-    仅把文件名和扩展名作为候选证据，不把命名匹配宣称为模板内容已合规。
-    """
-    paper_size = str(paper_size).upper()
-    if paper_size not in PAPER_SIZES:
-        raise ValueError(f"不支持的图幅: {paper_size}")
-    inspected = []
-    for raw_path in candidates or []:
-        path = Path(raw_path).expanduser().resolve()
-        name = path.stem.casefold()
-        compact_name = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", name)
-        is_format = path.suffix.casefold() == ".slddrt"
-        paper_match = paper_size.casefold() in name
-        gbt_match = (
-            "gbt" in compact_name
-            or "国标" in compact_name
-            or bool(re.search(r"(?:^|[^a-z0-9])gb(?:t)?(?:[^a-z0-9]|$)", name, re.IGNORECASE))
-        )
-        path_text = str(path).casefold()
-        localized_candidate = any(token in path_text for token in ("chinese-simplified", "chinese_simplified", "简体中文"))
-        score = int(path.is_file()) * 8 + int(is_format) * 4 + int(paper_match) * 2 + int(gbt_match) + int(localized_candidate) * 2
-        inspected.append({
-            "path": str(path),
-            "exists": path.is_file(),
-            "is_sheet_format": is_format,
-            "paper_match": paper_match,
-            "gbt_candidate": gbt_match,
-            "localized_candidate": localized_candidate,
-            "score": score,
-        })
-    eligible = [item for item in inspected if item["exists"] and item["is_sheet_format"] and item["paper_match"]]
-    if require_gbt:
-        eligible = [item for item in eligible if item["gbt_candidate"]]
-    selected = max(eligible, key=lambda item: (item["score"], item["path"].casefold()), default=None)
-    return {
-        "status": "pass" if selected else "blocked",
-        "paper_size": paper_size,
-        "selected": selected["path"] if selected else None,
-        "candidates": inspected,
-        "gbt_content_verified": False,
-        "manual_review_required": True,
-        "error_code": None if selected else "DRAWING_GBT_TEMPLATE_MISSING" if require_gbt else "DRAWING_TEMPLATE_MISSING",
-    }
+    blocked = {"status": "blocked", "stage": "templates", "selected": None, "manual_review_required": True}
+    if candidates is not None:
+        return {**blocked, "error_code": "DRAWING_TEMPLATE_OVERRIDE",
+                "message": "Configure templates through SW_TEMPLATE_CONFIG, never in the request."}
+    if projection not in ("first_angle", "third_angle") or (standard == "ESKD" and projection != "first_angle"):
+        return {**blocked, "error_code": "DRAWING_PROJECTION_INVALID",
+                "message": "Only first-angle projection is supported for ESKD."}
+    return resolve_drawing_templates(standard, paper_size, bom=bom)
 
 
 def _requested_view_keys(views):
-    """@brief 归一化请求的标准视图集合并校验主视图存在。"""
+    """Normalize the requested orientations and require a front view."""
     if views is None:
         return ["front", "top", "right"]
     keys = []
     for item in views:
         key = _normalise_orientation(item)
         if key is None:
-            raise ValueError(f"未知的标准视图方向: {item}")
+            raise ValueError(f"Unknown standard view orientation: {item}")
         if key not in keys:
             keys.append(key)
     if "front" not in keys:
-        raise ValueError("工程图布局必须包含主视图 front")
+        raise ValueError("The drawing layout requires a front view.")
     return [key for key in VIEW_KEYS if key in keys]
 
 
 def _view_cells(projection):
-    """@brief 标准视图在 3x3 布局网格中的行列（行 0 在下，列 0 在左）。"""
+    """Return the row and column in a 3 by 3 grid with origin at bottom left."""
     if projection == "first_angle":
-        # GB/T 第一角：俯视在主视下方，仰视在上方；右视在主视左侧，左视在右侧。
+        # First angle places the top view below the front view and the right view on the left.
         cells = {"front": (1, 1), "top": (1, 0), "bottom": (1, 2), "right": (0, 1), "left": (2, 1)}
     else:
         cells = {"front": (1, 1), "top": (1, 2), "bottom": (1, 0), "right": (2, 1), "left": (0, 1)}
@@ -435,7 +403,7 @@ def _view_cells(projection):
 
 
 def _view_cell_size(key, width, height, depth):
-    """@brief 视图在比例 1 时的外包尺寸（米）。"""
+    """Compute view extents in meters at full scale."""
     if key in ("top", "bottom"):
         return width, depth
     if key in ("left", "right"):
@@ -450,7 +418,8 @@ def plan_standard_view_layout(
     *,
     views=None,
     paper_size="A3",
-    projection="third_angle",
+    projection="first_angle",
+    standard="ESKD",
     requested_scale=None,
     margin_m=0.012,
     gap_m=0.018,
@@ -458,20 +427,20 @@ def plan_standard_view_layout(
     title_block_height_m=0.055,
     annotation_clearance_m=0.0,
 ) -> dict:
-    """@brief 为请求的标准视图子集计算不会侵入标题栏的自适应或指定比例布局。"""
+    """Place the requested views at a fixed or fitted scale clear of the title block."""
     paper_size = str(paper_size).upper()
     projection = str(projection).lower()
     if projection not in {"first_angle", "third_angle"}:
-        raise ValueError("projection 必须是 first_angle 或 third_angle")
-    spec = PAPER_SIZES.get(paper_size)
+        raise ValueError("projection must be first_angle or third_angle.")
+    spec = drawing_paper_sizes(standard).get(paper_size)
     if spec is None:
-        raise ValueError(f"不支持的图幅: {paper_size}")
+        raise ValueError(f"Unsupported paper size: {paper_size}")
     try:
         width, height, depth = (float(item) for item in model_size_m)
     except (TypeError, ValueError) as exc:
-        raise ValueError("model_size_m 必须包含三个米制外形尺寸") from exc
+        raise ValueError("model_size_m must contain three dimensions in meters.") from exc
     if min(width, height, depth) <= 0 or not all(math.isfinite(item) for item in (width, height, depth)):
-        raise ValueError("模型外形尺寸必须为有限正数")
+        raise ValueError("Model dimensions must be finite and positive.")
     requested = _requested_view_keys(views)
 
     sheet_width = spec["width_m"]
@@ -499,7 +468,7 @@ def plan_standard_view_layout(
     sum_heights = sum(row_heights.values())
     gaps_width = gap_m * (len(columns) - 1)
     gaps_height = gap_m * (len(rows) - 1)
-    # 视图间距按图纸毫米固定，不随比例缩放；可用尺寸先扣除间距再求解比例。
+    # Subtract fixed sheet-space gaps before calculating scale.
     content_width = sum_widths + gaps_width
     content_height = sum_heights + gaps_height
     raw_scale = min((available_width - gaps_width) / sum_widths, (available_height - gaps_height) / sum_heights)
@@ -569,7 +538,7 @@ def plan_standard_view_layout(
         cursor += row_heights[row] * scale + gap_m
 
     def view_record(key, left, bottom, view_width, view_height):
-        """@brief 创建单个视图的中心点与边界框记录。"""
+        """Record a view center and its bounding box."""
         return {
             "name": VIEW_ORIENTATION_NAMES[key],
             "view_key": key,
@@ -609,18 +578,18 @@ def plan_standard_view_layout(
 
 
 def _scale_ratio(scale):
-    """@brief 将浮点比例转换为 SolidWorks 可接受的整数比。"""
+    """Convert a floating-point scale to an integer ratio."""
     ratio = Fraction(float(scale)).limit_denominator(1000)
     return ratio.numerator, ratio.denominator
 
 
 def _apply_view_layout(view, item, numerator, denominator) -> dict:
-    """@brief 将已创建视图移动到规划中心并设置独立比例。"""
+    """Position an existing view at its planned center and set its own scale."""
     center = [float(item["center"][0]), float(item["center"][1])]
     if hasattr(view, "UseParentScale"):
         view.UseParentScale = False
     if hasattr(view, "UseSheetScale"):
-        view.UseSheetScale = 0  # swView 使用独立比例，避免首次保存时模板自动比例改变视图。
+        view.UseSheetScale = 0  # Independent scaling prevents automatic template rescaling on first save.
     if hasattr(view, "PositionLocked"):
         view.PositionLocked = False
     view.ScaleRatio = (int(numerator), int(denominator))
@@ -629,13 +598,13 @@ def _apply_view_layout(view, item, numerator, denominator) -> dict:
         view.ScaleRatio = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(numerator), float(denominator)])
         actual_scale = _as_sequence(_safe_member(view, "ScaleRatio", default=[]))
     if len(actual_scale) != 2 or abs(actual_scale[0] / actual_scale[1] - numerator / denominator) > 1e-8:
-        raise RuntimeError("标准视图实际比例与计划不一致")
+        raise RuntimeError("The standard view scale differs from the planned scale.")
     position = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, center)
     method = getattr(view, "SetViewPosition", None)
     if method is not None:
         moved = bool(get_com_member(view, "SetViewPosition", position, False))
         if not moved:
-            raise RuntimeError(f"SetViewPosition 返回失败: {center}")
+            raise RuntimeError(f"SetViewPosition failed for {center}")
     else:
         view.Position = position
     actual_position = _view_position(view)
@@ -645,7 +614,7 @@ def _apply_view_layout(view, item, numerator, denominator) -> dict:
         and abs(actual_position[1] - center[1]) <= 1e-5
     )
     if not position_verified:
-        raise RuntimeError(f"视图位置回读不一致: requested={center}, actual={actual_position}")
+        raise RuntimeError(f"View position mismatch: requested={center}, actual={actual_position}")
     return {
         "name": item["name"],
         "actual_name": str(_safe_member(view, "Name", default="")),
@@ -658,7 +627,7 @@ def _apply_view_layout(view, item, numerator, denominator) -> dict:
 
 
 def _normalise_orientation(value):
-    """@brief 将 SolidWorks 标准视图方向统一为 front/top/bottom/left/right/isometric 键。"""
+    """Map a localized SOLIDWORKS orientation to a standard view key."""
     compact = re.sub(r"[^a-z\u4e00-\u9fff]", "", str(value or "").casefold())
     aliases = {
         "front": "front",
@@ -673,22 +642,22 @@ def _normalise_orientation(value):
         "leftview": "left",
         "rightview": "right",
         "isometricview": "isometric",
-        "前视": "front",
-        "主视": "front",
-        "上视": "top",
-        "俯视": "top",
-        "仰视": "bottom",
-        "下视": "bottom",
-        "左视": "left",
-        "右视": "right",
-        "轴测": "isometric",
-        "等轴测": "isometric",
+        "\u524d\u89c6": "front",
+        "\u4e3b\u89c6": "front",
+        "\u4e0a\u89c6": "top",
+        "\u4fef\u89c6": "top",
+        "\u4ef0\u89c6": "bottom",
+        "\u4e0b\u89c6": "bottom",
+        "\u5de6\u89c6": "left",
+        "\u53f3\u89c6": "right",
+        "\u8f74\u6d4b": "isometric",
+        "\u7b49\u8f74\u6d4b": "isometric",
     }
     return aliases.get(compact)
 
 
 def _view_position(view):
-    """@brief 读取工程图视图中心位置。"""
+    """Read the center of a drawing view."""
     values = _as_sequence(_safe_member(view, "Position", default=[]))
     try:
         if len(values) < 2:
@@ -699,24 +668,24 @@ def _view_position(view):
 
 
 def _set_view_center(view, center) -> list[float]:
-    """@brief 移动视图并回读中心点，供真实包围盒二次排布复用。"""
+    """Move a view and read its actual center for subsequent layout adjustments."""
     target = [float(center[0]), float(center[1])]
     position = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, target)
     method = getattr(view, "SetViewPosition", None)
     if method is not None:
         moved = bool(get_com_member(view, "SetViewPosition", position, False))
         if not moved:
-            raise RuntimeError(f"SetViewPosition 返回失败: {target}")
+            raise RuntimeError(f"SetViewPosition failed for {target}")
     else:
         view.Position = position
     actual = _view_position(view)
     if actual is None or abs(actual[0] - target[0]) > 1e-5 or abs(actual[1] - target[1]) > 1e-5:
-        raise RuntimeError(f"视图位置回读不一致: requested={target}, actual={actual}")
+        raise RuntimeError(f"View position mismatch: requested={target}, actual={actual}")
     return [float(actual[0]), float(actual[1])]
 
 
 def _refine_standard_view_spacing(view_objects, view_records, projection, gap_m=0.018) -> dict:
-    """@brief 根据 SolidWorks 实际视图边界消除投影视图之间的确认重叠。"""
+    """Use actual view outlines to resolve confirmed projected-view overlaps."""
     aligned = {"front", "top", "bottom", "left", "right"}
     present = aligned & set(view_objects)
     if "front" not in present:
@@ -783,7 +752,7 @@ def _refine_standard_view_spacing(view_objects, view_records, projection, gap_m=
 
 
 def _collect_drawing_views(drawing_model):
-    """@brief 同时尝试 Sheet.GetViews 与 GetFirstView 链读取真实模型视图。"""
+    """Read actual model views via Sheet.GetViews or the GetFirstView chain."""
     sheet = _safe_member(drawing_model, "GetCurrentSheet")
     views = _as_sequence(_safe_member(sheet, "GetViews", default=[]))
     if len(views) >= 3:
@@ -800,7 +769,7 @@ def _collect_drawing_views(drawing_model):
 
 
 def _map_native_standard_views(views):
-    """@brief 依据方向名及与主视图的轴对齐关系识别第一角/第三角三视图。"""
+    """Identify the three principal views by orientation and alignment for either projection."""
     by_orientation = {}
     diagnostics = []
     for view in views:
@@ -831,7 +800,7 @@ def _map_native_standard_views(views):
             mapping.setdefault("front", front[0])
         used = set(map(id, mapping.values()))
         remaining = [item for item in positioned if id(item[0]) not in used]
-        # 第一角俯视图在下、右视图在左；不能以最大 y/x 判定方向，只凭与主视图的轴对齐关系。
+        # First-angle projection places the top view below and the right view on the left. Compare alignment with the front view.
         tops = [item for item in remaining if abs(item[1][0] - front[1][0]) <= 1e-5 and abs(item[1][1] - front[1][1]) > 1e-5]
         rights = [item for item in remaining if abs(item[1][1] - front[1][1]) <= 1e-5 and abs(item[1][0] - front[1][0]) > 1e-5]
         filled = False
@@ -847,7 +816,7 @@ def _map_native_standard_views(views):
 
 
 def _map_standard_views_from_sheet_views(sheet_views):
-    """@brief 优先回读自动主视的关联投影，再按模型方向和图纸位置识别其他标准视图。"""
+    """Read projections linked to an automatic front view before inferring roles from orientation and position."""
     from scripts.sw_drawing_views import STANDARD_ROLES
 
     standard_views = [
@@ -866,7 +835,7 @@ def _map_standard_views_from_sheet_views(sheet_views):
 
 
 def _create_oriented_standard_views(drawing_model, source_path, layout, main_view_selection):
-    """以选出的主视方向建立实际的原生投影视图。"""
+    """Create native projected views from the selected front orientation."""
     from scripts.sw_drawing_views import STANDARD_ROLES, verify_projected_views
 
     items = {_normalise_orientation(item["name"]): item for item in layout["views"]}
@@ -875,9 +844,9 @@ def _create_oriented_standard_views(drawing_model, source_path, layout, main_vie
     center = items["front"]["center"]
     front = get_com_member(drawing_model, "CreateDrawViewFromModelView3", source_path, name, *center, 0.0)
     if front is None or not get_com_member(front, "SetName2", STANDARD_ROLES["front"]):
-        raise RuntimeError("无法以选中的模型方向创建主视图")
+        raise RuntimeError("Could not create the front view with the selected model orientation.")
     if not get_com_member(front, "SetDisplayMode3", False, 2, False, True):
-        raise RuntimeError("无法设置主视图消隐线模式")
+        raise RuntimeError("Could not set the hidden-line display mode for the front view.")
     objects = {"front": front}
     records = [_apply_view_layout(front, items["front"], numerator, denominator)]
     extension = get_com_member(drawing_model, "Extension")
@@ -892,10 +861,10 @@ def _create_oriented_standard_views(drawing_model, source_path, layout, main_vie
             if not get_com_member(drawing_model, "ActivateView", front_name) or not get_com_member(
                 extension, "SelectByID2", front_name, "DRAWINGVIEW", 0.0, 0.0, 0.0, False, 0, create_empty_dispatch_variant(), 0,
             ):
-                raise RuntimeError("不能激活并选中主视图")
+                raise RuntimeError("Could not activate and select the front view.")
             view = get_com_member(drawing_model, "CreateUnfoldedViewAt3", *item["center"], 0.0, False)
         if view is None or not get_com_member(view, "SetName2", STANDARD_ROLES[role]):
-            raise RuntimeError(f"无法创建 {role} 原生视图")
+            raise RuntimeError(f"Could not create the native {role} view.")
         objects[role] = view
         records.append(_apply_view_layout(view, item, numerator, denominator))
     get_com_member(drawing_model, "ClearSelection2", True)
@@ -920,22 +889,22 @@ def _create_named_model_view(drawing_model, part_path, item):
 
 
 def create_adaptive_standard_views(drawing_model, part_path, layout) -> dict:
-    """@brief 按预先计算的布局创建请求的标准视图（含轴测，可选任意投影视图子集）。"""
+    """Create the requested orthographic and isometric views using a planned layout."""
     created = []
     view_objects = {}
     numerator, denominator = layout.get("scale_ratio") or _scale_ratio(layout["scale"])
     requested_keys = [item.get("view_key") or _normalise_orientation(item["name"]) for item in layout.get("views", [])]
-    # CreateDrawViewFromModelView3 在中文界面只接受本地化视图名，按候选名逐个回退。
-    # 原生三视图回退只能覆盖前/俯/右；其它视图集必须由逐视图 API 创建。
+    # Try localized model view names if the English names fail.
+    # The three-view fallback covers only front, top and right.
     native_fallback_supported = set(requested_keys) <= {"front", "top", "right"}
     for item in layout.get("views", []):
         view, attempted = _create_named_model_view(drawing_model, part_path, item)
         if view is None:
             if not created and native_fallback_supported:
                 projection = str(layout.get("projection", "third_angle")).lower()
-                # 部分 SolidWorks 版本（包括当前 SW2026 COM 代理）没有
-                # CreateFirstAngleViews2。先用可用的原生三视图 API 建立视图，
-                # 再按 DrawingSpec 的第一角/第三角布局重新定位并回读位置。
+                # Some COM proxies lack CreateFirstAngleViews2.
+                # Use the available native three-view API, then apply the planned projection
+                # and verify the resulting first-angle or third-angle coordinates.
                 method_candidates = (
                     ("CreateFirstAngleViews2", "Create3rdAngleViews2")
                     if projection == "first_angle"
@@ -1059,21 +1028,15 @@ def create_adaptive_standard_views(drawing_model, part_path, layout) -> dict:
 
 
 def create_standard_views(drawing_model, part_path):
-    """
-    创建标准三视图（第三角投影法）
-
-    参数:
-        drawing_model: IDrawingDoc
-        part_path: 零件文件路径
-    """
+    """Create the three standard views in third-angle projection for a saved part."""
     return drawing_model.Create3rdAngleViews2(part_path)
 
 
 def create_standard_views_with_projection(drawing_model, part_path, projection="first_angle"):
-    """@brief 按指定投影法创建原生三视图并返回明确失败状态。"""
+    """Create native views using the specified projection and report failure explicitly."""
     projection = str(projection).lower()
     if projection not in {"first_angle", "third_angle"}:
-        raise ValueError("projection 必须是 first_angle 或 third_angle")
+        raise ValueError("projection must be first_angle or third_angle.")
     method_name = "CreateFirstAngleViews2" if projection == "first_angle" else "Create3rdAngleViews2"
     method = getattr(drawing_model, method_name, None)
     if method is None:
@@ -1096,17 +1059,7 @@ def create_standard_views_with_projection(drawing_model, part_path, projection="
 
 
 def add_view(drawing_model, part_path, view_name, x, y, scale=None):
-    """
-    添加单个视图
-
-    参数:
-        view_name: 视图方向名称
-            "*Front", "*Back", "*Top", "*Bottom",
-            "*Left", "*Right", "*Isometric",
-            "*Trimetric", "*Dimetric"
-        x, y: 视图放置位置（米）
-        scale: 视图比例（如 0.5 表示 1:2），None 使用图纸默认
-    """
+    """Add a named view at sheet coordinates in meters. A scale of 0.5 means 1:2. Omit it to use the sheet scale."""
     view = drawing_model.CreateDrawViewFromModelView3(
         part_path, view_name, x, y, 0
     )
@@ -1116,15 +1069,12 @@ def add_view(drawing_model, part_path, view_name, x, y, scale=None):
 
 
 def add_section_view(drawing_model, x, y, label="A", *, options=0):
-    """@brief 在已选中的剖切线上创建剖视图；未选中剖切线时 SolidWorks 返回 None。"""
+    """Create a section view from a selected cutting line."""
     return drawing_model.CreateSectionViewAt5(float(x), float(y), 0.0, str(label), int(options), None, 0.0)
 
 
 def add_detail_view(drawing_model, x, y, *, label="A", scale=(2.0, 1.0), style=0, show_type=1, shape_intensity=1):
-    """@brief 在已选中的局部圆上创建局部放大视图。
-
-    SolidWorks API 实际签名为 12 参数；历史封装只传了 7 个，Scale2 落到 0 必然失败。
-    """
+    """Create a detail view from the selected circle. Supply all twelve arguments so Scale2 is nonzero."""
     return drawing_model.CreateDetailViewAt4(
         float(x), float(y), 0.0, int(style), float(scale[0]), float(scale[1]), str(label),
         int(show_type), True, False, False, int(shape_intensity),
@@ -1132,12 +1082,7 @@ def add_detail_view(drawing_model, x, y, *, label="A", scale=(2.0, 1.0), style=0
 
 
 def _start_view_sketch(drawing_model, base_view_name):
-    """@brief 激活基础视图并进入视图自带草图。
-
-    SW2026 真机：SelectByID2(DRAWINGVIEW)+InsertSketch 会新建图纸级草图，
-    剖切线因此不被识别；必须用 ActivateView 激活视图，InsertSketch 才会
-    进入视图自有草图（IView::GetSketch）。
-    """
+    """Activate the base view before InsertSketch to edit its own sketch instead of creating a sheet-level sketch."""
     try:
         drawing_model.ClearSelection2(True)
     except Exception:
@@ -1148,116 +1093,101 @@ def _start_view_sketch(drawing_model, base_view_name):
         if not get_com_member(
             extension, "SelectByID2", str(base_view_name), "DRAWINGVIEW", 0.0, 0.0, 0.0, False, 0, callout, 0
         ):
-            raise RuntimeError(f"不能激活基础视图: {base_view_name}")
+            raise RuntimeError(f"Could not activate the base view {base_view_name}")
     sketch_manager = get_com_member(drawing_model, "SketchManager")
-    # SW2026 真机 InsertSketch 成功时返回 None 而不是 True，不能按真值判断。
+    # A successful InsertSketch can return None in SOLIDWORKS 2026.
     result = get_com_member(sketch_manager, "InsertSketch", True)
     if result is False or _safe_member(sketch_manager, "ActiveSketch") is None:
-        raise RuntimeError("无法在基础视图上进入草图")
+        raise RuntimeError("Could not enter sketch mode in the base view.")
     return sketch_manager
 
 
 def _finish_view_sketch(drawing_model, sketch_manager):
-    """@brief 退出视图草图并返回草图名。"""
+    """Exit the view sketch and return its name."""
     sketch = _safe_member(sketch_manager, "ActiveSketch")
-    # SW2026 草图对象没有 GetName 返回值，Name 属性可用（如“草图1”）。
+    # The SOLIDWORKS 2026 sketch proxy can expose Name without a usable GetName.
     sketch_name = str(_safe_member(sketch, "Name", default="") or "")
     if get_com_member(sketch_manager, "InsertSketch", True) is False:
-        raise RuntimeError("退出剖切/局部草图失败")
+        raise RuntimeError("Could not exit the section or detail sketch.")
     return sketch_name
 
 
 def _select_sketch_entity(drawing_model, entity):
-    """@brief 用实体对象自身选中剖切线/局部圆。
-
-    退出视图草图后 SolidWorks 会自动选中父视图；SelectByID2 对视图草图内的
-    线段无效（返回 False 且选择不变），必须清空选择后用实体自身的 Select4。
-    """
+    """Clear the automatic parent view selection and select the line or circle with its own Select4 method."""
     try:
         drawing_model.ClearSelection2(True)
     except Exception:
         pass
     if not get_com_member(entity, "Select4", False, create_empty_dispatch_variant()):
-        raise RuntimeError("剖切/局部草图实体未被选中")
+        raise RuntimeError("The section or detail sketch entity was not selected.")
 
 
 def _verify_drawing_view_type(view, expected_type, label):
-    """@brief 回读视图类型，避免把失败创建当成剖视/局部视图。"""
+    """Verify the resulting view type before accepting a section or detail view."""
     actual = get_com_member(view, "Type")
     if actual is not None and int(actual) != int(expected_type):
-        raise RuntimeError(f"{label} 实际类型 {actual} 与期望 {expected_type} 不一致")
+        raise RuntimeError(f"{label} has type {actual} but type {expected_type} was expected.")
 
 
 def create_section_view(drawing_model, base_view_name, line_m, *, position_m, label="A", flip=False, not_aligned=False):
-    """@brief 在基础视图上绘制剖切线并创建原生剖视图。
-
-    line_m 是视图局部米制坐标（原点=视图中心，SW2026 实测）；position_m 是图纸坐标。
-    """
+    """Create a native section from a view-local cutting line and a sheet-space position in meters."""
     try:
         x1, y1, x2, y2 = (float(value) for value in line_m)
         px, py = (float(value) for value in position_m)
     except (TypeError, ValueError) as exc:
-        raise ValueError("剖切线/剖视图位置必须是米制数值") from exc
+        raise ValueError("Specify the section line and view position as numeric values in meters.") from exc
     if math.isclose(x1, x2, abs_tol=1e-12) and math.isclose(y1, y2, abs_tol=1e-12):
-        raise ValueError("剖切线长度不能为零")
+        raise ValueError("The cutting line must have nonzero length.")
     sketch_manager = _start_view_sketch(drawing_model, base_view_name)
     try:
         segment = get_com_member(sketch_manager, "CreateLine", x1, y1, 0.0, x2, y2, 0.0)
         if segment is None:
-            raise RuntimeError("剖切线草图创建失败")
+            raise RuntimeError("Could not sketch the cutting line.")
     finally:
         _finish_view_sketch(drawing_model, sketch_manager)
     _select_sketch_entity(drawing_model, segment)
     options = (4 if flip else 0) | (1 if not_aligned else 0)
     view = add_section_view(drawing_model, px, py, label=label, options=options)
     if view is None:
-        raise RuntimeError("剖视图创建失败：剖切线未被识别")
-    _verify_drawing_view_type(view, 2, "剖视图")
+        raise RuntimeError("Could not create a section view because the cutting line was not recognized.")
+    _verify_drawing_view_type(view, 2, "Section view")
     return view
 
 
 def create_detail_view(drawing_model, base_view_name, center_m, radius_m, *, position_m, label="A", scale=(2.0, 1.0), style=0, show_type=1):
-    """@brief 在基础视图上绘制局部圆并创建原生局部放大视图。
-
-    center_m 是视图局部米制坐标（原点=视图中心）；position_m 是图纸坐标。
-    """
+    """Create a native detail from a view-local circle center and a sheet-space position in meters."""
     try:
         cx, cy = (float(value) for value in center_m)
         px, py = (float(value) for value in position_m)
         radius = float(radius_m)
         numerator, denominator = (float(value) for value in scale)
     except (TypeError, ValueError) as exc:
-        raise ValueError("局部视图位置/半径/比例必须是数值") from exc
+        raise ValueError("The detail view position, radius and scale must be numeric.") from exc
     if radius <= 0 or numerator <= 0 or denominator <= 0:
-        raise ValueError("局部圆半径和比例必须为正数")
+        raise ValueError("The detail circle radius and scale must be positive.")
     sketch_manager = _start_view_sketch(drawing_model, base_view_name)
     try:
         circle = get_com_member(sketch_manager, "CreateCircleByRadius", cx, cy, 0.0, radius)
         if circle is None:
-            raise RuntimeError("局部放大圆草图创建失败")
+            raise RuntimeError("Could not sketch the detail circle.")
     finally:
         _finish_view_sketch(drawing_model, sketch_manager)
     _select_sketch_entity(drawing_model, circle)
     view = add_detail_view(drawing_model, px, py, label=label, scale=(numerator, denominator), style=style, show_type=show_type)
     if view is None:
-        raise RuntimeError("局部视图创建失败：局部圆未被识别")
-    _verify_drawing_view_type(view, 3, "局部视图")
+        raise RuntimeError("Could not create a detail view because the detail circle was not recognized.")
+    _verify_drawing_view_type(view, 3, "Detail view")
     return view
 
 
 def insert_dimensions(drawing_model, view=None):
-    """
-    自动标注尺寸（模型项目）
-
-    参数:
-        view: 目标视图对象，None 则标注所有视图
-    """
-    # SolidWorks 2024 新增 InsertModelAnnotations4，返回实际插入的 IAnnotation
-    # 数组；旧版/动态代理仍可能只有 InsertModelAnnotations3。优先使用 4，
-    # 再回退到 3，避免把“方法返回 True”误当成已经插入尺寸。
-    # SW2024 swInsertAnnotation_e：32768=标记为工程图的模型尺寸。
-    # 8 是通用尺寸类型、524288 是未标记尺寸；本机 SW2024 对二者组合静默
-    # 返回 None，而 32768 会返回真实 IAnnotation 数组。
+    """Import model dimensions into the specified view or all views when omitted."""
+    # InsertModelAnnotations4 returns inserted IAnnotation objects on SOLIDWORKS 2024.
+    # Fallback to InsertModelAnnotations3 for older proxies.
+    # A Boolean success result still requires dimension readback.
+    # The 32768 flag selects model dimensions marked for drawing.
+    # The generic dimension flag 8 combined with 524288 for unmarked dimensions
+    # can return None even where 32768 yields annotations.
     args4 = (
         0,          # swImportModelItemsFromEntireModel
         32768,      # swInsertDimensionsMarkedForDrawing
@@ -1265,13 +1195,13 @@ def insert_dimensions(drawing_model, view=None):
         False, False,
     )
     args3 = args4[:6]
-    # 官方 API 示例要求先激活一个工程图视图；未激活时 SW2024 会静默返回空结果。
+    # Activate a view first to prevent an empty response on SOLIDWORKS 2024.
     try:
         sheet = _safe_member(drawing_model, "GetCurrentSheet")
         views = _as_sequence(_safe_member(sheet, "GetViews", default=[]))
         if views:
-            # 三视图第一个通常是前视图；通过对象 Name 读取失败时使用已知顺序，
-            # 但仍要求 SelectByID2/ActivateView 真正返回成功。
+            # The front view usually comes first. If Name is unavailable, try that order
+            # and still require an actual selection or activation.
             first_view = views[0]
             name = _safe_member(first_view, "Name", default="")
             if name:
@@ -1284,7 +1214,7 @@ def insert_dimensions(drawing_model, view=None):
                     )
                 get_com_member(drawing_model, "ActivateView", name)
     except Exception:
-        # 激活失败仍继续尝试，让结构复核决定是否有真实尺寸证据。
+        # Continue after activation failure and verify actual dimensions during inspection.
         pass
     owners = (drawing_model, getattr(drawing_model, "Extension", None))
     for owner in owners:
@@ -1301,8 +1231,8 @@ def insert_dimensions(drawing_model, view=None):
                 return get_com_member(owner, "InsertModelAnnotations3", *args3)
         except (AttributeError, TypeError, pythoncom.com_error):
             continue
-    # 新建三视图后 SW2024 有时尚未建立可导入的视图缓存；强制重建后仅重试
-    # 一次。使用“标记为工程图”与消重语义，不会靠重复调用制造重复尺寸。
+    # A new sheet can lack cached views. Rebuild and retry at most once
+    # with duplicate elimination and the marked-for-drawing filter.
     try:
         get_com_member(drawing_model, "ForceRebuild3", False)
         get_com_member(drawing_model, "GraphicsRedraw2")
@@ -1313,12 +1243,12 @@ def insert_dimensions(drawing_model, view=None):
                     return inserted
     except (AttributeError, TypeError, pythoncom.com_error):
         pass
-    # 调用方可以继续做结构复核，但必须把缺少真实尺寸证据显示为 warning。
+    # Continue inspection and report missing dimension evidence as a warning.
     return False
 
 
 def _note_text(note):
-    """@brief 读取 INote 的实际文字，兼容动态 COM 未公开成员名称的情况。"""
+    """Read INote text even if dynamic COM does not expose the named member."""
     text = _safe_member(note, "GetText")
     if isinstance(text, str):
         return text
@@ -1326,14 +1256,14 @@ def _note_text(note):
     if ole_object is None:
         return ""
     try:
-        # SW2026 sldworks.tlb: INote.GetText 的 DISPID 为 2，返回 BSTR。
+        # SOLIDWORKS 2026 INote.GetText has DISPID 2 and returns BSTR.
         return str(ole_object.InvokeTypes(2, 0, 1, (8, 0), ()) or "")
     except Exception:
         return ""
 
 
 def _note_annotation(note):
-    """@brief 获取 INote 对应的 IAnnotation；动态 COM 不公开该成员时按类型库调用。"""
+    """Get the annotation belonging to an INote, using the type library when required."""
     annotation = _safe_member(note, "GetAnnotation")
     if annotation is not None:
         return annotation
@@ -1341,7 +1271,7 @@ def _note_annotation(note):
     if ole_object is None:
         return None
     try:
-        # SW2026 sldworks.tlb: INote.GetAnnotation 的 DISPID 为 85。
+        # SOLIDWORKS 2026 INote.GetAnnotation has DISPID 85.
         from win32com.client.dynamic import Dispatch
 
         return Dispatch(ole_object.InvokeTypes(85, 0, 1, (9, 0), ()))
@@ -1350,7 +1280,7 @@ def _note_annotation(note):
 
 
 def _set_annotation_position(annotation, x, y, z=0.0):
-    """@brief 设置 IAnnotation 的图纸坐标，返回 SolidWorks 的布尔结果。"""
+    """Set annotation coordinates on the sheet and return the API result."""
     try:
         result = get_com_member(annotation, "SetPosition2", x, y, z)
         if isinstance(result, bool):
@@ -1361,14 +1291,14 @@ def _set_annotation_position(annotation, x, y, z=0.0):
     if ole_object is None:
         return False
     try:
-        # SW2026 sldworks.tlb: IAnnotation.SetPosition2 的 DISPID 为 91。
+        # SOLIDWORKS 2026 IAnnotation.SetPosition2 has DISPID 91.
         return bool(ole_object.InvokeTypes(91, 0, 1, (11, 0), ((5, 1), (5, 1), (5, 1)), x, y, z))
     except Exception:
         return False
 
 
 def _annotation_position(annotation):
-    """@brief 回读 IAnnotation 图纸坐标，坐标不可用时返回 None。"""
+    """Read annotation coordinates on the sheet or return None."""
     position = _safe_member(annotation, "GetPosition")
     values = _as_sequence(position)
     try:
@@ -1381,13 +1311,13 @@ def _annotation_position(annotation):
 
 
 def _note_box(note, annotation):
-    """@brief 优先读取 INote 的图纸空间范围；没有时退回通用注释边界。"""
+    """Prefer sheet-space note extents and fall back to annotation bounds."""
     extent = _safe_member(note, "GetExtent")
     if extent is None:
         ole_object = getattr(note, "_oleobj_", None)
         if ole_object is not None:
             try:
-                # SW2026 sldworks.tlb: INote.GetExtent 的 DISPID 为 22。
+                # SOLIDWORKS 2026 INote.GetExtent has DISPID 22.
                 extent = ole_object.InvokeTypes(22, 0, 1, (12, 0), ())
             except Exception:
                 extent = None
@@ -1395,7 +1325,7 @@ def _note_box(note, annotation):
 
 
 def _note_evidence(note):
-    """@brief 收集注释的文字、位置和边界，作为工程图结构证据。"""
+    """Record note text, position and bounds for drawing review."""
     annotation = _note_annotation(note)
     return {
         "text": _note_text(note),
@@ -1405,14 +1335,7 @@ def _note_evidence(note):
 
 
 def add_note(drawing_model, x, y, text):
-    """@brief 创建并验证工程图文字注释。
-
-    @param drawing_model SolidWorks IModelDoc2 工程图对象。
-    @param x 注释锚点 X 坐标（米）。
-    @param y 注释锚点 Y 坐标（米）。
-    @param text 需要写入图纸的非空文字。
-    @return 包含 COM 回读文字、坐标和边界的可审计结果。
-    """
+    """Insert and verify nonempty note text at the sheet anchor (x, y) in meters."""
     expected_text = str(text)
     if not expected_text.strip() or not all(math.isfinite(float(value)) for value in (x, y)):
         return {
@@ -1432,7 +1355,7 @@ def add_note(drawing_model, x, y, text):
     annotation = _note_annotation(note)
     positioned = _set_annotation_position(annotation, float(x), float(y)) if annotation is not None else False
     if positioned:
-        # 刷新文字与坐标；边界仍必须在视图重枚举后的结构审查阶段读取。
+        # Refresh text and coordinates now, then inspect bounds after enumerating views again.
         _safe_member(drawing_model, "ForceRebuild3", False)
     evidence = _note_evidence(note)
     position = evidence.get("position_m") or []
@@ -1459,49 +1382,28 @@ def add_note(drawing_model, x, y, text):
 
 
 def insert_bom_table(drawing_model, template_path, x, y, bom_type=1, config_name=""):
-    """
-    插入 BOM 表
-
-    参数:
-        template_path: BOM 模板路径（.sldbomtbt）
-        x, y: 表格放置位置（米）
-        bom_type: 1=顶层, 2=仅零件, 3=缩进
-        config_name: 配置名称
-    """
+    """Insert a BOM at sheet coordinates in meters. Table types 1, 2 and 3 select top-level, parts-only and indented layouts."""
     return drawing_model.InsertBomTable4(
         template_path, x, y, bom_type, config_name, "", False
     )
 
 
 def set_sheet_format(drawing_model, format_path):
-    """
-    设置图纸格式（图框）
-
-    参数:
-        format_path: 图纸格式文件路径（.slddrt）
-    """
+    """Set the sheet format from a .slddrt file."""
     sheet = drawing_model.GetCurrentSheet()
     return sheet.SetTemplateName(format_path)
 
 
-def add_sheet(drawing_model, paper_size=7, template_path="", first_angle=True):
-    """
-    添加新图纸
-
-    参数:
-        paper_size: 纸张大小
-            0=A, 1=B, 2=C, 3=D, 4=E,
-            5=A4, 6=A3, 7=A2, 8=A1, 9=A0
-        template_path: 图纸格式模板路径
-    """
+def add_sheet(drawing_model, paper_size=8, template_path="", first_angle=True):
+    """Add a sheet using a paper-size enum, sheet format and projection."""
     return drawing_model.NewSheet4(
         "", paper_size, 12, 1.0, 1.0, bool(first_angle), template_path, 0, 0, "", 0, 0, 0, 0, 0, 0
     )
 
 
-def add_a3_sheet(drawing_model, template_candidates, *, require_gbt=True, projection="first_angle") -> dict:
-    """@brief 选择本机 A3 图框并创建横向 A3 工程图页。"""
-    selection = select_drawing_template(template_candidates, paper_size="A3", require_gbt=require_gbt)
+def add_a3_sheet(drawing_model, template_candidates=None, *, standard="ESKD", projection="first_angle") -> dict:
+    """Add an A3 landscape sheet using the configured format."""
+    selection = select_drawing_template(template_candidates, paper_size="A3", standard=standard, projection=projection)
     if selection["selected"] is None:
         return {
             **selection,
@@ -1526,76 +1428,14 @@ def add_a3_sheet(drawing_model, template_candidates, *, require_gbt=True, projec
     }
 
 
-def setup_current_sheet_as_a3(drawing_model, template_candidates, *, require_gbt=True, projection="first_angle") -> dict:
-    """@brief 使用 IDrawingDoc.SetupSheet6 将当前页设置为横向 A3。"""
-    selection = select_drawing_template(template_candidates, paper_size="A3", require_gbt=require_gbt)
-    if selection["selected"] is None:
-        return {
-            **selection,
-            "stage": "preflight",
-            "retryable": True,
-            "configured": False,
-        }
-    sheet = _safe_member(drawing_model, "GetCurrentSheet")
-    sheet_name = str(_safe_member(sheet, "GetName", default="") or "")
-    if not sheet_name:
-        return {
-            **selection,
-            "status": "blocked",
-            "stage": "preflight",
-            "retryable": True,
-            "configured": False,
-            "error_code": "DRAWING_CURRENT_SHEET_MISSING",
-        }
-    projection = str(projection).lower()
-    if projection not in {"first_angle", "third_angle"}:
-        raise ValueError("projection 必须是 first_angle 或 third_angle")
-    try:
-        configured = bool(get_com_member(
-            drawing_model,
-            "SetupSheet6",
-            sheet_name,
-            PAPER_SIZES["A3"]["code"],
-            12,
-            1.0,
-            1.0,
-            projection == "first_angle",
-            selection["selected"],
-            0.0,
-            0.0,
-            "",
-            False,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0,
-            0,
-        ))
-    except Exception as exc:
-        return {
-            **selection,
-            "status": "failed",
-            "stage": "create",
-            "retryable": True,
-            "configured": False,
-            "error_code": "DRAWING_A3_SETUP_FAILED",
-            "error": str(exc),
-        }
-    return {
-        **selection,
-        "status": "pass" if configured else "failed",
-        "stage": "create",
-        "retryable": not configured,
-        "configured": configured,
-        "sheet_name": sheet_name,
-        "projection": projection,
-        "error_code": None if configured else "DRAWING_A3_SETUP_FAILED",
-    }
+def setup_current_sheet_as_a3(drawing_model, template_candidates=None, *, standard="ESKD", projection="first_angle") -> dict:
+    """Apply the A3 format of the selected profile to the current sheet."""
+    return setup_current_sheet(drawing_model, template_candidates, paper_size="A3",
+                               standard=standard, projection=projection)
 
 
 def get_all_views(drawing_model):
-    """获取当前图纸上的所有视图"""
+    """Return all views on the current sheet."""
     sheet = get_com_member(drawing_model, "GetCurrentSheet")
     views = get_com_member(sheet, "GetViews")
     result = []
@@ -1610,7 +1450,7 @@ def get_all_views(drawing_model):
 
 
 def _paper_size_from_template(template_path):
-    """@brief 从模板文件名推断标准图幅；无法判断时返回 None。"""
+    """Infer a standard paper size from a template name or return None."""
     name = Path(str(template_path or "")).stem.upper()
     for paper_size in PAPER_SIZES:
         if re.search(rf"(?:^|[^A-Z0-9]){paper_size}(?:[^A-Z0-9]|$)", name):
@@ -1630,7 +1470,7 @@ TABLE_ANNOTATION_KINDS = {
 
 
 def _table_cell_text(table, row, column):
-    """@brief 按新版优先、旧版回退的顺序读取表格显示文字。"""
+    """Read displayed table text, preferring the newer API."""
     for member, args in (
         ("DisplayedText2", (row, column, False)),
         ("DisplayedText", (row, column)),
@@ -1644,7 +1484,7 @@ def _table_cell_text(table, row, column):
 
 
 def _table_evidence(table, sheet_name):
-    """@brief 回读表格类型、数据行、单元格及 BOM 配置证据。"""
+    """Record table type, rows, cells and BOM configuration."""
     table_type = _safe_member(table, "Type", default=None)
     try:
         normalized_type = int(table_type)
@@ -1679,7 +1519,7 @@ def _table_evidence(table, sheet_name):
 
 
 def _annotation_text_parts(annotation_owner):
-    """@brief 回读专业标注的可见文字片段，保留原始顺序。"""
+    """Read visible annotation text fragments in their original order."""
     try:
         count = int(_safe_member(annotation_owner, "GetTextCount", default=0) or 0)
     except (TypeError, ValueError):
@@ -1695,7 +1535,7 @@ def _annotation_text_parts(annotation_owner):
 
 
 def _professional_annotation_record(owner, kind, view_record):
-    """@brief 构造带所属视图、文字和边界的专业标注证据。"""
+    """Record the owning view, text and bounds for a specialized annotation."""
     annotation = _safe_member(owner, "GetAnnotation")
     annotation_name = str(_safe_member(annotation, "GetName", default="") or "")
     from scripts.sw_drawing_native import describe_target
@@ -1713,7 +1553,7 @@ def _professional_annotation_record(owner, kind, view_record):
 
 
 def first_center_mark(view):
-    """@brief 仅对缺失成员回退旧接口，真实调用错误继续向上传递。"""
+    """Fall back only for missing members and propagate actual execution errors."""
     for name in ("GetFirstCenterMark2", "GetFirstCenterMark"):
         value = get_com_member(view, name, default=None)
         if value is not None:
@@ -1722,7 +1562,7 @@ def first_center_mark(view):
 
 
 def _view_center_marks(view):
-    """@brief 遍历视图中心标记，并兼容 SW2025 SP1 之前的回读接口。"""
+    """Enumerate view center marks, including releases before SOLIDWORKS 2025 SP1."""
     current = first_center_mark(view)
     marks = []
     seen = set()
@@ -1735,12 +1575,12 @@ def _view_center_marks(view):
         current = _safe_member(current, "GetNext")
     if marks:
         return marks
-    # GetCenterMarks 不能返回注解型中心标记，仅作为旧版本兼容回退。
+    # Legacy GetCenterMarks omits annotation-based center marks.
     return _as_sequence(_safe_member(view, "GetCenterMarks", default=[]))
 
 
 def _gtol_frame_records(owner, frame_count):
-    """回读 2022+ XML 或旧格式框；框序号从 1 开始。"""
+    """Read current XML or legacy frames using one-based indices."""
     records = []
     format_type = _safe_member(owner, "GetFormat", default=None)
     for index in range(1, frame_count + 1):
@@ -1773,7 +1613,7 @@ def _gtol_frame_records(owner, frame_count):
 
 
 def _collect_view_professional_annotations(view, view_record):
-    """@brief 使用 SW2026 Interop 已反射确认的 IView 回读接口收集专业标注。"""
+    """Collect specialized annotations through IView members in the SOLIDWORKS 2026 type library."""
     result = {
         "center_marks": [],
         "center_lines": [],
@@ -1820,8 +1660,8 @@ def _collect_view_professional_annotations(view, view_record):
     return result
 
 
-def inspect_drawing_structure(drawing_model, *, paper_size_hint=None, title_block_box=None) -> dict:
-    """@brief 读取工程图结构并返回可审计报告，不修改文档。"""
+def inspect_drawing_structure(drawing_model, *, paper_size_hint=None, title_block_box=None, standard="ESKD") -> dict:
+    """Inspect the drawing structure without modifying the document."""
     sheets = _as_sequence(_safe_member(drawing_model, "GetSheetNames", default=[]))
     if not sheets:
         current_sheet = _safe_member(drawing_model, "GetCurrentSheet")
@@ -1951,7 +1791,7 @@ def inspect_drawing_structure(drawing_model, *, paper_size_hint=None, title_bloc
     current_sheet = _safe_member(drawing_model, "GetCurrentSheet")
     template = _safe_member(current_sheet, "GetTemplateName", default="")
     paper_size = str(paper_size_hint or _paper_size_from_template(template) or "").upper() or None
-    spec = PAPER_SIZES.get(paper_size)
+    spec = drawing_paper_sizes(standard).get(paper_size)
     inferred_title_box = title_block_box
     if inferred_title_box is None and spec is not None:
         inferred_title_box = {
@@ -1960,13 +1800,12 @@ def inspect_drawing_structure(drawing_model, *, paper_size_hint=None, title_bloc
             "right": spec["width_m"] - 0.012,
             "top": 0.067,
         }
-    compact_template_name = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", Path(str(template or "")).stem.casefold())
-    template_name = Path(str(template or "")).stem.casefold()
-    gbt_candidate = (
-        "gbt" in compact_template_name
-        or "国标" in compact_template_name
-        or bool(re.search(r"(?:^|[^a-z0-9])gb(?:t)?(?:[^a-z0-9]|$)", template_name, re.IGNORECASE))
-    )
+    # Do not infer the drawing standard from a file name or locale.
+    configured_standard = None
+    if template and spec:
+        configured = select_drawing_template(paper_size=paper_size, standard=standard)
+        if configured["selected"] and Path(str(template)) == Path(configured["selected"]):
+            configured_standard = standard
     outline_count = sum(item.get("box") is not None for item in views)
     dimension_box_count = sum(item.get("box") is not None for item in dimensions)
     native_dimension_box_count = sum(item.get("box_source") == "native" for item in dimensions)
@@ -1986,7 +1825,7 @@ def inspect_drawing_structure(drawing_model, *, paper_size_hint=None, title_bloc
         "sheet_size": {"width_m": spec["width_m"], "height_m": spec["height_m"]} if spec else None,
         "title_block": {
             "candidate": bool(template),
-            "gbt_candidate": gbt_candidate,
+            "configured_standard": configured_standard,
             "content_verified": any(item.get("kind") == "title_block" and item.get("row_count", 0) > 0 for item in tables),
             "fields": {},
             "box": _normalise_box(title_block_box) if title_block_box is not None else inferred_title_box,
@@ -2003,19 +1842,22 @@ def inspect_drawing_structure(drawing_model, *, paper_size_hint=None, title_bloc
         "retryable": not bool(views),
         "error_code": None if views else "DRAWING_VIEWS_MISSING",
         "checks": [
-            {"id": "drawing-views", "status": "pass" if views else "fail", "message": "工程图包含视图" if views else "未读取到工程图视图"},
-            {"id": "drawing-template", "status": "pass" if template else "warning", "message": "已读取图框模板" if template else "图框模板需要人工确认"},
-            {"id": "drawing-a3-sheet", "status": "pass" if paper_size == "A3" else "warning", "message": "当前图幅识别为 A3" if paper_size == "A3" else "当前图幅不是 A3 或无法识别"},
-            {"id": "drawing-gbt-template", "status": "pass" if gbt_candidate else "warning", "message": "模板名称是 GB/T 候选，内容仍需目视复核" if gbt_candidate else "未发现 GB/T 图框候选证据"},
-            {"id": "drawing-dimensions", "status": "pass" if dimensions else "warning", "message": "已读取真实尺寸实体" if dimensions else "未读取到尺寸实体"},
-            {"id": "drawing-view-outlines", "status": "pass" if views and outline_count == len(views) else "warning", "message": "已读取全部视图边界" if views and outline_count == len(views) else "部分视图缺少边界，无法完整检查碰撞"},
+            {"id": "drawing-views", "status": "pass" if views else "fail", "message": "Drawing views found." if views else "Could not read any drawing views."},
+            {"id": "drawing-template", "status": "pass" if template else "warning", "message": "Sheet format found." if template else "Confirm the sheet format manually."},
+            {"id": "drawing-paper-size", "status": "pass" if spec else "warning",
+             "message": paper_size or "Could not identify the sheet size."},
+            {"id": "drawing-configured-template", "status": "pass" if configured_standard else "warning",
+             "message": "Configured sheet path matched. Inspect its content." if configured_standard
+                        else "Verify the sheet format against the selected profile."},
+            {"id": "drawing-dimensions", "status": "pass" if dimensions else "warning", "message": "Native dimensions found." if dimensions else "Could not read any dimension entities."},
+            {"id": "drawing-view-outlines", "status": "pass" if views and outline_count == len(views) else "warning", "message": "All view outlines found." if views and outline_count == len(views) else "Some view outlines are missing. Overlap checks are incomplete."},
             {
                 "id": "drawing-dimension-boxes",
                 "status": "pass" if dimensions and native_dimension_box_count == len(dimensions) else "warning",
                 "message": (
-                    "已读取全部尺寸文字原生边界"
+                    "Native bounds found for all dimension text."
                     if dimensions and native_dimension_box_count == len(dimensions)
-                    else f"原生边界 {native_dimension_box_count}/{len(dimensions)}，保守估算 {estimated_dimension_box_count}/{len(dimensions)}；估算不等于原生证据"
+                    else f"Native bounds for {native_dimension_box_count}/{len(dimensions)}, conservative estimates for {estimated_dimension_box_count}/{len(dimensions)}. Estimates require manual verification."
                 ),
             },
         ],
@@ -2024,7 +1866,7 @@ def inspect_drawing_structure(drawing_model, *, paper_size_hint=None, title_bloc
 
 
 def auto_insert_center_marks(drawing_model, requirements) -> dict:
-    """@brief 按视图自动插入中心标记，并以实体数量回读作为成功依据。"""
+    """Insert center marks by view and verify actual entity counts."""
     requested = list(requirements or [])
     if not requested:
         return {
@@ -2077,9 +1919,9 @@ def auto_insert_center_marks(drawing_model, requirements) -> dict:
                     "AutoInsertCenterMarks2",
                     insert_type,
                     0,      # swCenterMarkConnectionLine_None
-                    True,   # 线性槽使用槽中心
-                    True,   # 圆弧槽使用槽中心
-                    True,   # 使用文档默认尺寸与间隙
+                    True,   # Use the center of a straight slot.
+                    True,   # Use the center of a curved slot.
+                    True,   # Use the document size and gap defaults.
                     0.0,
                     0.0,
                     False,
@@ -2137,16 +1979,7 @@ def auto_insert_center_marks(drawing_model, requirements) -> dict:
 
 
 def export_sheet_to_pdf(model, output_path, sheet_names=None, sw_app=None):
-    """
-    将工程图导出为 PDF
-
-    参数:
-        model: IModelDoc2（工程图文档）
-        output_path: 输出 PDF 路径
-        sheet_names: 图纸名称列表，None=所有图纸
-        sw_app: 可选的 SldWorks.Application 对象；传入会话对象可避免 SW2024
-            动态 IModelDoc2 未暴露 GetSldWorksObject 的兼容性问题。
-    """
+    """Export the selected sheets or all sheets to PDF. Supply sw_app for SOLIDWORKS 2024 proxies lacking GetSldWorksObject."""
     sw = sw_app
     if sw is None:
         for prog_id in ("SldWorks.Application.32", "SldWorks.Application"):
@@ -2176,34 +2009,42 @@ def export_sheet_to_pdf(model, output_path, sheet_names=None, sw_app=None):
     success = model.Extension.SaveAs(output_path, 0, 1, pdf_data, errors, warnings)
 
     if success:
-        print(f"PDF 导出成功: {output_path}")
+        print(f"Exported PDF to {output_path}")
     else:
-        print(f"PDF 导出失败, 错误码: {errors.value}")
+        print(f"PDF export failed with error code {errors.value}")
     return success
 
 
-def setup_current_sheet(drawing_model, template_candidates, *, paper_size="A3", projection="first_angle",
-                        require_gbt=True, remove_modified_notes=False) -> dict:
-    """@brief 按 DrawingSpec 配置当前图纸页并回读基本配置证据。"""
+def setup_current_sheet(drawing_model, template_candidates=None, *, paper_size="A3", projection="first_angle",
+                        standard="ESKD", remove_modified_notes=False, bom=False, expected_templates=None) -> dict:
+    """Apply DrawingSpec settings to the current sheet and read back its configuration."""
     paper_size = str(paper_size).upper()
     projection = str(projection).lower()
     if paper_size not in PAPER_SIZES:
-        raise ValueError(f"不支持的图幅: {paper_size}")
+        raise ValueError(f"Unsupported paper size: {paper_size}")
     if projection not in {"first_angle", "third_angle"}:
-        raise ValueError("projection 必须是 first_angle 或 third_angle")
-    selection = select_drawing_template(template_candidates, paper_size=paper_size, require_gbt=require_gbt)
+        raise ValueError("projection must be first_angle or third_angle.")
+    selection = select_drawing_template(template_candidates, paper_size=paper_size, standard=standard,
+                                        projection=projection, bom=bom)
     if not selection["selected"]:
         return {**selection, "status": "blocked", "stage": "preflight", "configured": False, "retryable": True}
+    if expected_templates is not None and selection != expected_templates:
+        return {"status": "blocked", "stage": "templates", "error_code": "DRAWING_TEMPLATES_CHANGED",
+                "message": "Template selection changed during drawing creation."}
     sheet = _safe_member(drawing_model, "GetCurrentSheet")
     sheet_name = str(_safe_member(sheet, "GetName", default="") or "")
     if not sheet_name:
         return {**selection, "status": "blocked", "stage": "preflight", "configured": False, "error_code": "DRAWING_CURRENT_SHEET_MISSING"}
     try:
+        style = selection.get("draftingStandard")
+        if style and not get_com_member(get_com_member(drawing_model, "Extension"), "LoadDraftingStandard", style):
+            return {**selection, "status": "blocked", "stage": "templates", "configured": False,
+                    "error_code": "DRAWING_STANDARD_LOAD_FAILED"}
         configured = bool(get_com_member(
             drawing_model,
             "SetupSheet6",
             sheet_name,
-            PAPER_SIZES[paper_size]["code"],
+            drawing_paper_sizes(standard)[paper_size]["code"],
             12,
             1.0,
             1.0,
@@ -2236,7 +2077,7 @@ def setup_current_sheet(drawing_model, template_candidates, *, paper_size="A3", 
 
 
 def _outline_boxes(view_objects):
-    """@brief 收集所有基础视图的原生轮廓；读取失败时跳过。"""
+    """Collect native outlines from the base views that expose them."""
     boxes = []
     for view in view_objects.values():
         box = _normalise_box(_safe_member(view, "GetOutline"))
@@ -2246,7 +2087,7 @@ def _outline_boxes(view_objects):
 
 
 def _box_overlaps(box, others, gap=0.0):
-    """@brief 判断候选视图框是否与已有视图或标题栏相交。"""
+    """Test whether a proposed view overlaps an existing view or the title block."""
     for other in others:
         if (box["right"] + gap <= other["left"] or box["left"] >= other["right"] + gap
                 or box["top"] + gap <= other["bottom"] or box["bottom"] >= other["top"] + gap):
@@ -2256,7 +2097,7 @@ def _box_overlaps(box, others, gap=0.0):
 
 
 def _pick_auxiliary_position(base_box, size, working, others, gap, margin=0.012, *, allow_overlap=True):
-    """@brief 在基础视图右侧/下方/上方寻找第一个不重叠的放置点（米）。"""
+    """Find a free position in meters to the right, below or above the base view."""
     width, height = size
     center_x = (base_box["left"] + base_box["right"]) / 2.0
     center_y = (base_box["bottom"] + base_box["top"]) / 2.0
@@ -2302,7 +2143,7 @@ def _refine_isometric_position(view_objects, records, layout):
 
 
 def create_auxiliary_views(drawing_model, spec, layout, view_objects):
-    """@brief 创建结构化剖视/局部视图；未显式给出的几何由布局推导并记录来源。"""
+    """Create section and detail views and record how any missing coordinates were derived."""
     from scripts.sw_drawing_views import _mapped_point, _sheet_to_sketch
 
     views_spec = dict(spec.get("views") or {})
@@ -2317,20 +2158,20 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
         base_key = _normalise_orientation(row.get("baseView", "front"))
         base_view = view_objects.get(base_key)
         if base_view is None:
-            raise RuntimeError(f"剖视/局部视图引用的基础视图不存在: {base_key}")
+            raise RuntimeError(f"The section or detail view refers to a missing base view: {base_key}")
         base_name = str(_safe_member(base_view, "Name", default=""))
         base_box = _normalise_box(_safe_member(base_view, "GetOutline"))
         if base_box is None:
-            raise RuntimeError(f"基础视图 {base_key} 缺少原生轮廓，无法定位剖切线/局部圆")
+            raise RuntimeError(f"Base view {base_key} has no native outline to locate the cutting line or detail circle.")
         others = _outline_boxes(view_objects)
         label = str(row.get("label") or row["id"])
         derived = {}
-        # 视图草图的变换包含父视图的原点和比例。
+        # The view sketch transform includes the parent origin and scale.
         sheet_to_sketch = _sheet_to_sketch(base_view)
         if kind == "sections":
             local_line = row.get("lineMmLocal")
             if local_line is not None:
-                # 画布直出的视图局部坐标（原点=视图中心），无需按基础视图中心换算
+                # Local coordinates already use the view center as their origin.
                 line_local = [float(value) / 1000.0 for value in local_line]
                 derived["lineMmLocal"] = "explicit_view_local"
             else:
@@ -2339,7 +2180,7 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
                     x_mm = (base_box["left"] + base_box["right"]) * 500.0
                     line_mm = [x_mm, (base_box["bottom"] - gap) * 1000.0, x_mm, (base_box["top"] + gap) * 1000.0]
                     derived["lineMm"] = "vertical_through_base_center"
-                # 图纸毫米坐标经父视图的实际变换（含原点与比例）换算为视图局部坐标。
+                # Convert sheet millimeters using the actual parent origin and scale.
                 x1, y1, x2, y2 = (float(value) / 1000.0 for value in line_mm)
                 start = _mapped_point((x1, y1, 0.0), sheet_to_sketch)
                 end = _mapped_point((x2, y2, 0.0), sheet_to_sketch)
@@ -2373,7 +2214,7 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
                 if center_mm is None:
                     center_mm = [(base_box["left"] + base_box["right"]) * 500.0, (base_box["bottom"] + base_box["top"]) * 500.0]
                     derived["centerMm"] = "base_center"
-                # 图纸毫米坐标经父视图的实际变换（含原点与比例）换算为视图局部坐标。
+                # Convert sheet millimeters using the actual parent origin and scale.
                 x, y = (float(value) / 1000.0 for value in center_mm)
                 center = _mapped_point((x, y, 0.0), sheet_to_sketch)
                 center_local = [center[0], center[1]]
@@ -2411,55 +2252,55 @@ def create_auxiliary_views(drawing_model, spec, layout, view_objects):
 
 
 def _validate_auxiliary_view_requests(views, standard_keys):
-    """@brief 校验结构化剖视/局部视图请求；几何缺省值由布局阶段确定。"""
+    """Validate section and detail requests before calculating geometry defaults."""
     issues = []
     seen = set()
     definitions = {
-        "sections": ({"id", "baseView", "label", "positionMm", "lineMm", "lineMmLocal", "flip", "notAligned"}, "剖视"),
-        "details": ({"id", "baseView", "label", "positionMm", "centerMm", "centerMmLocal", "radiusMm", "scale", "style", "showType"}, "局部视图"),
+        "sections": ({"id", "baseView", "label", "positionMm", "lineMm", "lineMmLocal", "flip", "notAligned"}, "Section view"),
+        "details": ({"id", "baseView", "label", "positionMm", "centerMm", "centerMmLocal", "radiusMm", "scale", "style", "showType"}, "Detail view"),
     }
     for kind, (fields, label) in definitions.items():
         rows = views.get(kind)
         if rows is None:
             continue
         if not isinstance(rows, list):
-            issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": f"views.{kind}", "message": f"{label}请求必须是数组。"})
+            issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": f"views.{kind}", "message": f"{label} requests must form an array."})
             continue
         for index, row in enumerate(rows):
             path = f"views.{kind}[{index}]"
             if not isinstance(row, dict):
-                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path, "message": f"{label}请求必须是对象。"})
+                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path, "message": f"{label} request must be an object."})
                 continue
             view_id = row.get("id")
             if not isinstance(view_id, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,15}", view_id):
-                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".id", "message": f"{label}必须提供 1..16 位字母开头的唯一 id。"})
+                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".id", "message": f"{label} requires a unique id of 1 to 16 characters beginning with a letter."})
             elif view_id.casefold() in seen:
                 code = "DRAWING_AUXILIARY_VIEW_ID_DUPLICATE" if "parentView" in row else "DRAWING_AUXILIARY_VIEW_SPEC_INVALID"
-                issues.append({"code": code, "path": path + ".id", "message": f"{label} id 重复: {view_id}"})
+                issues.append({"code": code, "path": path + ".id", "message": f"{label} id is duplicated: {view_id}"})
             else:
                 seen.add(view_id.casefold())
             if "parentView" in row:
                 continue
             unknown = sorted(set(row) - fields)
             if unknown:
-                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path, "fields": unknown, "message": f"{label}请求包含未支持字段。"})
+                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path, "fields": unknown, "message": f"{label} request contains unsupported fields."})
             base_view = _normalise_orientation(row.get("baseView", "front"))
             if base_view not in standard_keys or base_view == "isometric":
-                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".baseView", "message": f"{label}必须引用已请求的正交标准视图。"})
+                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".baseView", "message": f"{label} must refer to a requested standard orthographic view."})
             for field in ("positionMm", "centerMm"):
                 if field in row and not _is_point_mm(row[field]):
-                    issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": f"{path}.{field}", "message": "位置必须是 2 个非负毫米数值。"})
+                    issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": f"{path}.{field}", "message": "Specify the position as two nonnegative coordinates in millimeters."})
             if kind == "sections" and "lineMm" in row and not _is_line_mm(row["lineMm"]):
-                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".lineMm", "message": "剖切线必须是 4 个毫米数值且长度大于零。"})
+                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".lineMm", "message": "Specify a nonzero cutting line using four coordinates in millimeters."})
             if kind == "details" and "radiusMm" in row:
                 radius = row["radiusMm"]
                 if isinstance(radius, bool) or not isinstance(radius, (int, float)) or not math.isfinite(radius) or radius <= 0:
-                    issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".radiusMm", "message": "局部圆半径必须为正数。"})
+                    issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".radiusMm", "message": "The detail circle radius must be positive."})
             if kind == "details" and "scale" in row and not _is_scale_value(row["scale"]):
-                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".scale", "message": "局部视图比例必须是正数或 N:M 形式。"})
+                issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".scale", "message": "Use a positive number or an N:M ratio for the detail view scale."})
             for field in ("flip", "notAligned"):
                 if field in row and not isinstance(row[field], bool):
-                    issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": f"{path}.{field}", "message": f"{field} 必须为布尔值。"})
+                    issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": f"{path}.{field}", "message": f"{field} must be a boolean."})
     return issues
 
 
@@ -2488,7 +2329,7 @@ def _is_scale_value(value):
 
 
 def _scale_value(value):
-    """@brief 将 2 / "2:1" / "1:2" 统一为分子分母。"""
+    """Normalize a number or a scale such as 2:1 to a numerator and denominator."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         ratio = Fraction(float(value)).limit_denominator(1000)
         return ratio.numerator, ratio.denominator
@@ -2497,7 +2338,7 @@ def _scale_value(value):
 
 
 def validate_generic_drawing_generation(spec) -> dict:
-    """@brief 在修改文档前声明通用生成器无法可靠执行的 DrawingSpec 字段。"""
+    """Identify unsupported DrawingSpec fields before modifying the document."""
     issues = []
     views = dict(spec.get("views") or {})
     standard_keys = [name for name in VIEW_KEYS if name in views]
@@ -2505,7 +2346,7 @@ def validate_generic_drawing_generation(spec) -> dict:
         issues.append({
             "code": "DRAWING_STANDARD_VIEW_SET_UNSUPPORTED",
             "path": "views",
-            "message": "通用生成器要求主视图 front 必须存在；top/bottom/left/right/isometric 可选。",
+            "message": "The front view is required. Top, bottom, left, right and isometric views are optional.",
         })
     from scripts.sw_drawing_native import validate_native_requests, _position
     from scripts.sw_drawing_views import validate_view_requests
@@ -2518,10 +2359,18 @@ def validate_generic_drawing_generation(spec) -> dict:
             "code": "DRAWING_VIEW_OPTIONS_UNSUPPORTED",
             "path": "views",
             "views": configured_views,
-            "message": "标准视图支持显式 positionMm，主视图可选择 orientation=auto。",
+            "message": "Standard views accept positionMm. The front view also accepts orientation=auto.",
         })
     issues.extend(_validate_auxiliary_view_requests(views, set(standard_keys)))
-    issues.extend(validate_view_requests(spec, PAPER_SIZES))
+    if spec.get("standard", "ESKD") not in ("ESKD", "ISO"):
+        issues.append({"code": "DRAWING_SPEC_STANDARD_INVALID", "path": "standard", "message": "Select ESKD or ISO."})
+    elif spec.get("standard", "ESKD") == "ESKD" and spec.get("projection", "first_angle") != "first_angle":
+        issues.append({"code": "DRAWING_ESKD_PROJECTION_CONFLICT", "path": "projection", "message": "ESKD requires first-angle projection."})
+    else:
+        issues.extend(validate_view_requests(spec, drawing_paper_sizes(spec.get("standard", "ESKD"))))
+    if "templateCandidates" in spec or "templatePath" in (spec.get("bom") or {}):
+        issues.append({"code": "DRAWING_TEMPLATE_OVERRIDE", "path": "templates",
+                       "message": "Use SW_TEMPLATE_CONFIG to select templates."})
     issues.extend(validate_native_requests(spec))
     professional_annotations = dict(spec.get("professionalAnnotations") or {})
     unsupported_professional_fields = sorted(
@@ -2533,7 +2382,7 @@ def validate_generic_drawing_generation(spec) -> dict:
             "code": "DRAWING_PROFESSIONAL_ANNOTATIONS_UNSUPPORTED",
             "path": "professionalAnnotations",
             "fields": unsupported_professional_fields,
-            "message": "请求的专业标注需要专项脚本。",
+            "message": "The requested annotations require a specialized workflow.",
         })
     title_fields = sorted(set((spec.get("titleBlock") or {})) - {"required", "format"})
     if title_fields:
@@ -2541,13 +2390,13 @@ def validate_generic_drawing_generation(spec) -> dict:
             "code": "DRAWING_TITLE_BLOCK_FIELDS_UNSUPPORTED",
             "path": "titleBlock",
             "fields": title_fields,
-            "message": "通用生成器尚不能绑定标题栏业务字段。",
+            "message": "The general drawing generator cannot bind custom title block fields.",
         })
     if spec.get("sheetMetal"):
         issues.append({
             "code": "DRAWING_SHEET_METAL_OPTIONS_UNSUPPORTED",
             "path": "sheetMetal",
-            "message": "通用生成器尚不能执行展开图、折弯表或钣金专用选项。",
+            "message": "The general drawing generator cannot create flat patterns, bend tables or other sheet-metal options.",
         })
     return {
         "status": "blocked" if issues else "pass",
@@ -2560,7 +2409,7 @@ def validate_generic_drawing_generation(spec) -> dict:
 
 def generate_drawing_from_spec(drawing_model, spec, source_model_path, template_candidates=None, *, sw_app=None,
                                initial_save_path=None, evidence_context=None, fresh_drawing=False) -> dict:
-    """@brief 按已校验 DrawingSpec 创建标准工程图结构和制造标注入口。"""
+    """Create drawing views and annotations from a validated DrawingSpec."""
     capability = validate_generic_drawing_generation(spec)
     if capability["status"] != "pass":
         return capability
@@ -2578,11 +2427,11 @@ def generate_drawing_from_spec(drawing_model, spec, source_model_path, template_
         revision = str(_safe_member(sw_app, "RevisionNumber", default="") or "")
         if revision.split(".")[0] != "34" or initial_save_path is None or evidence_context is None:
             return {"status": "blocked", "stage": "capability_preflight", "error_code": "DRAWING_NATIVE_CONTEXT_REQUIRED",
-                    "message": "原生标注和派生视图需要 SW2026 受控出图包完成保存重开核验。", "manual_review_required": True}
+                    "message": "Native annotations and derived views require the controlled SOLIDWORKS 2026 drawing workflow to save, reopen and verify the drawing.", "manual_review_required": True}
     main_view_selection = (evidence_context or {}).get("main_view_selection")
     if auto_front_requested(spec) and not main_view_selection:
         return {"status": "blocked", "stage": "planning", "error_code": "DRAWING_MAIN_VIEW_SELECTION_REQUIRED",
-                "message": "自动主视需要受控出图包回读模型候选视图。", "manual_review_required": True}
+                "message": "Automatic front view selection requires candidate views from the controlled drawing workflow.", "manual_review_required": True}
     paper_size = str(spec.get("paperSize", "A3")).upper()
     projection = str(spec.get("projection", "first_angle")).lower()
     model_size_mm = spec.get("modelSizeMm")
@@ -2591,17 +2440,21 @@ def generate_drawing_from_spec(drawing_model, spec, source_model_path, template_
             "status": "blocked",
             "stage": "planning",
             "error_code": "DRAWING_MODEL_SIZE_MISSING",
-            "message": "底层生成器需要 modelSizeMm 才能布局。零件省略该字段时，请走受控出图包回读源模型。",
+            "message": "The layout requires modelSizeMm. If the part specification omits this field, use the controlled drawing workflow to measure the source model.",
             "manual_review_required": True,
         }
-    candidates = list(template_candidates or spec.get("templateCandidates") or [])
+    standard = spec.get("standard", "ESKD")
+    bom_spec = spec.get("bom") or {}
+    bom_requested = bool(bom_spec.get("required")) or spec.get("documentType") == "assembly"
     sheet_setup = setup_current_sheet(
         drawing_model,
-        candidates,
+        template_candidates,
         paper_size=paper_size,
         projection=projection,
-        require_gbt=spec.get("standard") == "GB_T",
-        # 新图纸更换图框时，清除文档模板带入的旧分区注释。
+        standard=standard,
+        bom=bom_requested,
+        expected_templates=(evidence_context or {}).get("templates"),
+        # Only a fresh document may discard inherited frame notes.
         remove_modified_notes=fresh_drawing,
     )
     if sheet_setup.get("status") != "pass":
@@ -2616,6 +2469,7 @@ def generate_drawing_from_spec(drawing_model, spec, source_model_path, template_
         views=[key for key in VIEW_KEYS if key in (spec.get("views") or {})],
         paper_size=paper_size,
         projection=projection,
+        standard=standard,
         requested_scale=requested_scale,
         gap_m=0.055 if spec.get("requiredDimensions") or hole_requests else 0.018,
         annotation_clearance_m=0.020 if requested_scale is None and import_model_dimensions else 0.0,
@@ -2647,7 +2501,7 @@ def generate_drawing_from_spec(drawing_model, spec, source_model_path, template_
             position = [value / 1000 for value in spec["views"][key]["positionMm"]]
             view.Position = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, position)
             if any(abs(actual - intended) > 1e-7 for actual, intended in zip(get_com_member(view, "Position")[:2], position)):
-                raise RuntimeError("标准视图位置设置未生效")
+                raise RuntimeError("Could not apply the requested standard view position.")
             for records in (layout["views"], views["views"]):
                 for record in records:
                     if _normalise_orientation(record["name"]) == key:
@@ -2669,22 +2523,22 @@ def generate_drawing_from_spec(drawing_model, spec, source_model_path, template_
                 "manual_review_required": True,
             }
     if view_automation:
-        # swDisplayOrigins (6), swDetailingNoOptionSpecified (0)。只设置当前图纸。
+        # Apply swDisplayOrigins (6) to this sheet only with swDetailingNoOptionSpecified (0).
         extension = get_com_member(drawing_model, "Extension")
         if not get_com_member(extension, "SetUserPreferenceToggle", 6, 0, False):
-            raise RuntimeError("无法隐藏新图纸的视图原点")
+            raise RuntimeError("Could not hide the view origin on the new sheet.")
     if initial_save_path is not None:
         sheet = get_com_member(drawing_model, "GetCurrentSheet")
         numerator, denominator = layout["scale_ratio"]
         if not get_com_member(sheet, "SetScale", float(numerator), float(denominator), False, False):
-            raise RuntimeError("图纸比例设置失败")
+            raise RuntimeError("Could not set the sheet scale.")
         properties = get_com_member(sheet, "GetProperties2")
         if len(properties) != 8 or abs(properties[2] / properties[3] - numerator / denominator) > 1e-8:
-            raise RuntimeError("图纸比例回读与计划不一致")
+            raise RuntimeError("The sheet scale differs from the planned scale.")
         try:
             from scripts.sw_connect import save_document
             if not save_document(drawing_model, str(initial_save_path)):
-                raise RuntimeError("工程图初次保存失败")
+                raise RuntimeError("Could not save the initial drawing.")
         except Exception as error:
             return {"status": "failed", "stage": "initial_save", "error_code": "DRAWING_INITIAL_SAVE_FAILED", "message": str(error), "manual_review_required": True}
     center_marks = auto_insert_center_marks(drawing_model, professional_annotations.get("centerMarks"))
@@ -2712,17 +2566,15 @@ def generate_drawing_from_spec(drawing_model, spec, source_model_path, template_
     arrangement = {"status": "pass", "method": "explicit_positions"} if dimensions else auto_arrange_drawing_dimensions(drawing_model) if dimension_result else {"status": "review_required", "error_code": "DRAWING_DIMENSIONS_NOT_REQUESTED"}
     native_records = []
     if any(professional_annotations.get(key) for key in ("datums", "geometricTolerances")):
-        paper = PAPER_SIZES[paper_size]
+        paper = drawing_paper_sizes(standard)[paper_size]
         native_records = create_professional_annotations(drawing_model, professional_annotations, views, sw_app, dimensions, (paper["width_m"], paper["height_m"]))
     if evidence_context is not None:
         evidence_context.update(dimensions=dimensions, native_records=native_records, hole_records=hole_records)
-    bom_spec = spec.get("bom") or {}
-    bom_requested = bool(bom_spec.get("required")) or spec.get("documentType") == "assembly"
     bom_result = {"requested": bom_requested, "created": False, "status": "not_requested"}
     if bom_requested:
-        template_path = str(bom_spec.get("templatePath") or "")
+        template_path = str(sheet_setup.get("bom") or "")
         if not template_path or not Path(template_path).expanduser().is_file():
-            return {"status": "blocked", "stage": "bom", "error_code": "DRAWING_BOM_TEMPLATE_MISSING", "message": "BOM 已要求但模板不存在，不能伪造表格交付。", "sheetSetup": sheet_setup, "layout": layout, "views": views, "manual_review_required": True}
+            return {"status": "blocked", "stage": "bom", "error_code": "DRAWING_BOM_TEMPLATE_MISSING", "message": "A BOM is required but its configured template is missing.", "sheetSetup": sheet_setup, "layout": layout, "views": views, "manual_review_required": True}
         position = bom_spec.get("positionMm") or [250.0, 45.0]
         bom_table = insert_bom_table(drawing_model, template_path, float(position[0]) / 1000.0, float(position[1]) / 1000.0, int(bom_spec.get("bomType", 1)), str(bom_spec.get("configuration", "")))
         bom_result = {"requested": True, "created": bom_table is not None, "status": "pass" if bom_table is not None else "failed", "template_path": template_path, "position_mm": position, "error_code": None if bom_table is not None else "DRAWING_BOM_INSERT_FAILED"}
@@ -2747,13 +2599,14 @@ def generate_drawing_from_spec(drawing_model, spec, source_model_path, template_
         drawing_model,
         paper_size_hint=paper_size,
         title_block_box=layout.get("title_block_box"),
+        standard=standard,
     )
     status = "pass" if structure.get("status") == "pass" and dimension_result else "review_required"
     return {
         "status": status,
         "stage": "review",
         "source_model": str(source_model_path),
-        "standard": spec.get("standard"),
+        "standard": standard,
         "projection": projection,
         "sheetSetup": sheet_setup,
         "layout": layout,
@@ -2772,6 +2625,6 @@ def generate_drawing_from_spec(drawing_model, spec, source_model_path, template_
 
 
 def generate_drawing_package(spec_source, output_dir, drawing_filename="drawing.slddrw", *, overwrite=False):
-    """完整受控入口；CLI、Skill 和现有 MCP 出图工具共用。"""
+    """Use the shared drawing package workflow to save, reopen and inspect a drawing."""
     from scripts.sw_drawing_package import generate_package
     return generate_package(spec_source, output_dir, drawing_filename, overwrite=overwrite)

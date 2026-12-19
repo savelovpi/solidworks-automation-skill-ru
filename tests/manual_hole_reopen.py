@@ -1,4 +1,4 @@
-"""对照新建、重开及独立 MCP 服务的通孔创建；仅使用本轮测试零件。"""
+"""Hole reopen regression."""
 import argparse
 import asyncio
 from datetime import timedelta
@@ -23,14 +23,14 @@ from scripts.sw_sketch_quality import fully_define_sketch
 
 
 def volume(model):
-    """回读单实体体积，单位立方毫米。"""
+    """Volume."""
     bodies = list(get(model, "GetBodies2", 0, False) or [])
     assert len(bodies) == 1
     return float(get(bodies[0], "GetMassProperties", 1.)[3]) * 1e9
 
 
 def plate(session):
-    """创建 80×60×20 mm 板，材料位于前视基准面正侧。"""
+    """Plate."""
     model = session.new_part()
     with sketch(model) as ref:
         assert sketch_rectangle(model, 0, 0, .080, .060) is not None
@@ -41,7 +41,7 @@ def plate(session):
 
 
 async def mcp_hole(path, center, expected_pid, version, expect_failure=False):
-    """在独立 MCP 进程中重开测试件并调用真实孔工具。"""
+    """Mcp hole."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     params = StdioServerParameters(command=sys.executable,
@@ -70,7 +70,7 @@ async def mcp_hole(path, center, expected_pid, version, expect_failure=False):
 
 
 def run(version, output):
-    """执行原生 COM 及 MCP 回归，保存测试件与失败诊断。"""
+    """Run."""
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     before = solidworks_processes()
@@ -81,7 +81,7 @@ def run(version, output):
     removed_expected = math.pi * 3 ** 2 * 20
     try:
         with SolidWorksSession(version=version, wait_seconds=60) as session:
-            assert get(session.sw, "GetDocumentCount") == 0, "需空白会话"
+            assert get(session.sw, "GetDocumentCount") == 0, "Requires an empty session"
             report["environment"] = get_sw_version(session.sw)
             original_processes = solidworks_processes()
             for seeded in [False, True]:
@@ -141,7 +141,7 @@ def run(version, output):
             except HoleFeatureCreationError as error:
                 report["non_intersecting_diagnostics"] = error.diagnostics
             else:
-                raise AssertionError("不相交孔不应报告成功")
+                raise AssertionError("A non-intersecting hole must fail")
             assert math.isclose(volume(model), previous, abs_tol=1e-4)
             session.close(model)
             report["mcp_non_intersecting_diagnostics"] = asyncio.run(mcp_hole(
@@ -152,12 +152,12 @@ def run(version, output):
             assert solidworks_processes() == original_processes
             assert get(session.sw, "GetDocumentCount") == 0
         report["created_documents_closed"] = True
-        # ExitApp 为异步退出，不能把调用后瞬时清单当作残留进程。
+
         deadline = time.monotonic() + 20
         while solidworks_processes() != before and time.monotonic() < deadline:
             time.sleep(.2)
         report["processes_restored"] = solidworks_processes() == before
-        assert report["processes_restored"], "本轮自启实例未在限定时间内退出"
+        assert report["processes_restored"], "The owned instance did not exit in time"
         report["status"] = "passed"
     except Exception as error:
         report["error"] = repr(error)

@@ -1,7 +1,7 @@
 name: solidworks-engineering-drawing
 title: SolidWorks Engineering Drawing
 status: pilot
-summary: GB/T 第一角零件图、装配图、尺寸链、孔表、BOM、PDF/BMP 证据与制造交付审视。
+summary: Generate and review SOLIDWORKS drawings using configured ESKD or ISO templates.
 entrypoint: SKILL.md
 scripts:
   - scripts/drawing_spec.py
@@ -13,10 +13,13 @@ references:
   - references/drawing.md
   - references/review.md
   - references/api-lookup.md
+  - references/native-gdt.md
+  - references/gdt-extended-options.md
+  - references/hole-callouts.md
+  - references/drilling-panel-gdt.md
 depends_on:
   - solidworks-automation
 related:
   - solidworks-vibecad
   - solidworks-threaded-holes
   - solidworks-fillet-chamfer-cnc
-  - autocad-automation

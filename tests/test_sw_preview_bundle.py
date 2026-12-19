@@ -1,4 +1,4 @@
-"""预览身份包清单契约测试（不依赖 COM）。"""
+"""Check Sw preview bundle regression."""
 import json
 import sys
 import types
@@ -18,14 +18,16 @@ def _stub_get_com_member(obj, attr_name, *args, default=None):
     return member() if callable(member) else member
 
 
-# 其他测试可能先注入残缺的 sw_connect 桩，这里强制安装完整版本后再导入模块。
-sys.modules["sw_connect"] = types.SimpleNamespace(
-    get_com_member=_stub_get_com_member,
-    connect_solidworks=lambda *a, **k: None,
-    open_document=lambda *a, **k: None,
-)
+from unittest.mock import patch
 
-import sw_preview_bundle as bundle_mod  # noqa: E402
+with patch.dict(sys.modules):
+    sys.modules["sw_connect"] = types.SimpleNamespace(
+        get_com_member=_stub_get_com_member,
+        connect_solidworks=lambda *a, **k: None,
+        open_document=lambda *a, **k: None,
+    )
+
+    import sw_preview_bundle as bundle_mod  # noqa: E402
 
 
 def fake_export_identity(model, out_dir, stem):

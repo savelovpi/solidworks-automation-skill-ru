@@ -1,9 +1,4 @@
-"""
-变更闭环：对比快照 → 重生成工程图 → 结构/PDF Diff → 复核包。
-
-流程只生成证据与复核清单，不会自动通过 Reviewer Gate；重生成产物与差异都需
-人工逐项确认后才能进入交付。
-"""
+"""Compare model snapshots and review changes after drawing regeneration."""
 from __future__ import annotations
 
 import argparse
@@ -29,7 +24,7 @@ REVIEW_KIND = "cad-change-review"
 
 
 def plan_steps(impact: Mapping[str, Any]) -> list[str]:
-    """@brief 依影响分析决定最小动作集。"""
+    """Determine the minimum updates from the impact analysis."""
     if impact.get("status") != "changed":
         return []
     steps = ["regenerate-drawing"]
@@ -45,7 +40,7 @@ def build_review_package(
     structure_diff: Mapping[str, Any] | None = None,
     pdf_diff: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """@brief 汇总影响、重生成产物与两类 Diff，生成逐项复核清单。"""
+    """Combine impact, regenerated files, structural changes and visual differences."""
     items: list[dict[str, Any]] = []
     for reason in impact.get("reasons") or []:
         items.append({"type": "impact", "code": reason.get("code"), "severity": reason.get("severity", "review"),
@@ -54,28 +49,28 @@ def build_review_package(
         if hole.get("radiusChanged"):
             items.append({"type": "hole_radius", "feature": hole.get("feature"),
                           "beforeMm": hole.get("beforeRadiusMm"), "afterMm": hole.get("afterRadiusMm"),
-                          "message": "孔径变化，复核对应尺寸与孔标注"})
+                          "message": "Hole diameter changed, Check dimensions and callouts"})
         if hole.get("moved"):
             items.append({"type": "hole_moved", "feature": hole.get("feature"),
-                          "message": "孔位移动，复核定位尺寸与剖切线"})
+                          "message": "Hole position changed, Check location dimensions and cutting lines"})
     for dimension in impact.get("affectedDimensions") or []:
         items.append({"type": "dimension", "id": dimension.get("id"), "view": dimension.get("view"),
-                      "message": "孔变化影响该尺寸（holeId 绑定），复核数值与位置"})
+                      "message": "Hole changes affect this dimension (holeId binding), Review values and placement"})
     for change in (structure_diff or {}).get("changes") or []:
         items.append({"type": "structure", "change": change.get("kind"), "id": change.get("id"),
-                      "message": "图纸结构变化，复核视图/尺寸/注释"})
+                      "message": "Drawing structure changed, Review views/dimensions/annotations"})
     for page in (pdf_diff or {}).get("pages") or []:
         if page.get("status") in {"changed", "page_added", "page_removed"}:
             items.append({"type": "pdf_page", "page": page.get("page"), "regions": len(page.get("regions") or []),
                           "overlayImage": page.get("overlayImage"),
-                          "message": "版面像素变化，对照 overlay/左右图复核"})
+                          "message": "Rendered layout changed, Compare overlay/left and right images"})
         text_changes = page.get("textChanges") or {}
         for line in text_changes.get("added") or []:
             items.append({"type": "pdf_text", "page": page.get("page"), "change": "added", "text": line,
-                          "message": "图纸文字新增，复核标注/标题栏"})
+                          "message": "Drawing text added, Review callouts/title block"})
         for line in text_changes.get("removed") or []:
             items.append({"type": "pdf_text", "page": page.get("page"), "change": "removed", "text": line,
-                          "message": "图纸文字删除，复核标注/标题栏"})
+                          "message": "Drawing text removed, Review callouts/title block"})
     markdown = ""
     if structure_diff:
         markdown = summarize_markdown(structure_diff)
@@ -95,7 +90,7 @@ def build_review_package(
 
 
 def _regenerate_drawing(spec: Mapping[str, Any], model_path: str, out_dir: Path, stem: str, version: str | None) -> dict[str, Any]:
-    """@brief 用技能工作流重生成图纸并导出 PDF/结构。"""
+    """Regenerate the drawing, PDF and structural evidence through the drawing workflow."""
     repo_root = Path(__file__).resolve().parents[1]
     for entry in (str(repo_root), str(repo_root / "scripts")):
         if entry not in sys.path:
@@ -113,7 +108,7 @@ def _regenerate_drawing(spec: Mapping[str, Any], model_path: str, out_dir: Path,
             initial_save_path=drawing_path, evidence_context={},
         )
         if generation.get("status") in {"failed", "blocked"}:
-            raise RuntimeError(f"重生成失败: {generation.get('stage')} {generation.get('error_code')}")
+            raise RuntimeError(f"Regeneration failed. {generation.get('stage')} {generation.get('error_code')}")
         session.save(drawing, str(drawing_path))
         exported = export_sheet_to_pdf(drawing, str(pdf_path))
         structure = inspect_drawing_structure(drawing)
@@ -139,7 +134,7 @@ def run_regeneration_cycle(
     version: str | None = None,
     stem: str | None = None,
 ) -> dict[str, Any]:
-    """@brief 执行完整闭环；模型未变化时直接返回 unchanged，不触碰 SolidWorks。"""
+    """Return immediately for unchanged models or regenerate and compare the drawing."""
     snapshot = json.loads(Path(snapshot_path).read_text(encoding="utf-8"))
     spec = json.loads(Path(spec_path).read_text(encoding="utf-8")) if spec_path and Path(spec_path).is_file() else None
 
@@ -164,7 +159,7 @@ def run_regeneration_cycle(
         return {"status": "unchanged", "impact": impact, "steps": [], "review": None}
 
     if spec is None:
-        raise RuntimeError("模型已变化但缺少 DrawingSpec，无法重生成图纸")
+        raise RuntimeError("Model changed but missing DrawingSpec, Cannot regenerate drawing")
     out_dir = Path(out_dir)
     stem = stem or Path(model_path).stem
     regenerated = _regenerate_drawing(spec, str(model_path), out_dir, stem, version)
@@ -202,7 +197,7 @@ def run_regeneration_cycle(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="变更闭环：重生成工程图 + 结构/PDF Diff + 复核包")
+    parser = argparse.ArgumentParser(description="Change review: Regenerate drawing + structure/PDF Diff + review package")
     parser.add_argument("--snapshot", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--spec", type=Path)

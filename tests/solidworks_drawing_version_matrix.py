@@ -1,8 +1,7 @@
-"""@file solidworks_drawing_version_matrix.py
-@brief SolidWorks 2024/2025/2026 工程图真机回归矩阵。
+"""Run live drawing tests on registered SOLIDWORKS 2024, 2025 and 2026 versions.
 
-仅对已注册的精确版本 ProgID 启动真机回归；未安装版本记录为 unavailable，
-不得回退到默认 ProgID 后误报为目标版本通过。
+Record unregistered versions as unavailable. Never substitute the default
+ProgID for a version-specific registration.
 """
 from __future__ import annotations
 
@@ -15,7 +14,7 @@ from typing import Any, Callable, Iterable
 
 try:
     import winreg
-except ImportError:  # pragma: no cover - 非 Windows 只允许生成 blocked 矩阵
+except ImportError:  # pragma: no cover - Non-Windows systems can report only a blocked matrix.
     winreg = None
 
 
@@ -23,15 +22,15 @@ DEFAULT_YEARS = (2024, 2025, 2026)
 
 
 def prog_id_for_year(year: int) -> str:
-    """@brief 返回年份对应的精确 SolidWorks COM ProgID。"""
+    """Return the version-specific SOLIDWORKS COM ProgID for a release year."""
     year = int(year)
     if year < 2010 or year > 2035:
-        raise ValueError(f"不支持的 SolidWorks 版本年份: {year}")
+        raise ValueError(f"Unsupported SOLIDWORKS release year {year}")
     return f"SldWorks.Application.{year - 1992}"
 
 
 def is_version_registered(year: int) -> bool:
-    """@brief 只检查精确版本 ProgID，避免默认 ProgID 指向其他年份。"""
+    """Check the exact ProgID to avoid connecting to a different release."""
     if winreg is None:
         return False
     try:
@@ -42,12 +41,12 @@ def is_version_registered(year: int) -> bool:
 
 
 def discover_registered_versions(years: Iterable[int] = DEFAULT_YEARS) -> dict[int, bool]:
-    """@brief 返回目标年份的 COM 注册状态。"""
+    """Return the COM registration status for the requested release."""
     return {int(year): is_version_registered(int(year)) for year in years}
 
 
 def _default_regression_runner(output_root: Path, *, version: int, run_id: str) -> dict[str, Any]:
-    """@brief 延迟导入单版本真机脚本，保持离线矩阵测试不连接 COM。"""
+    """Delay importing live checks until execution so offline matrix tests never connect to COM."""
     from solidworks_week4_drawing_regression import run_regression
 
     return run_regression(output_root, version=version, run_id=run_id)
@@ -61,10 +60,10 @@ def run_matrix(
     runner: Callable[..., dict[str, Any]] | None = None,
     run_id: str | None = None,
 ) -> dict[str, Any]:
-    """@brief 串行执行已安装版本并写出可审计矩阵报告。"""
+    """Run each installed release in sequence and write a version matrix report."""
     target_years = tuple(dict.fromkeys(int(year) for year in years))
     if not target_years:
-        raise ValueError("至少指定一个 SolidWorks 年份")
+        raise ValueError("Specify at least one SOLIDWORKS release year.")
     output_root = Path(output_root).expanduser().resolve()
     output_root.mkdir(parents=True, exist_ok=True)
     run_id = run_id or datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -124,8 +123,8 @@ def run_matrix(
         "versions": entries,
         "manual_review_required": True,
         "limitations": [
-            "unavailable 只表示本机未注册该精确版本，不代表该版本不受支持。",
-            "矩阵必须核对回读年份；默认 ProgID 的成功不能替代指定版本结果。",
+            "Unavailable means the exact version is unregistered on this machine. It makes no claim about support.",
+            "Verify the connected year. A successful connection through the default ProgID is insufficient.",
         ],
     }
     report_path = output_root / f"solidworks-drawing-version-matrix-{run_id}.json"
@@ -135,8 +134,8 @@ def run_matrix(
 
 
 def main() -> int:
-    """@brief 命令行入口。"""
-    parser = argparse.ArgumentParser(description="运行 SolidWorks 工程图跨版本真机矩阵")
+    """Run the command-line version matrix."""
+    parser = argparse.ArgumentParser(description="Run live SOLIDWORKS drawing checks across registered releases.")
     parser.add_argument("--output-dir", default=str(Path(tempfile.gettempdir()) / "solidworks_drawing_version_matrix"))
     parser.add_argument("--years", nargs="+", type=int, default=list(DEFAULT_YEARS))
     parser.add_argument("--run-id", default="")

@@ -1,4 +1,4 @@
-"""SolidWorks 2026 语义选边真机回归：直线、整圆、偏置短圆弧及保存重开。"""
+"""Solidworks edge select live regression."""
 import json
 import math
 from pathlib import Path
@@ -13,7 +13,7 @@ from scripts.sw_part import sketch, sketch_rectangle, sketch_circle, sketch_arc,
 from scripts.sw_review import run_review
 from scripts.sw_session import SolidWorksSession
 from scripts.sw_sketch_quality import fully_define_sketch
-from apps.desktop.cad_workbench.artifact_ledger import sha256_file
+from evals.evidence import sha256_file
 
 
 def main():
@@ -58,7 +58,7 @@ def main():
                 (root / f"{name}-{phase}.json").write_text(json.dumps({"edges": cleaned, "errors": errors}, ensure_ascii=False, indent=2), encoding="utf-8")
                 assert not errors, errors
                 assert all(item["length_mm"] and not item["errors"] for item in descriptors), cleaned
-                # 用真实 IEdge 强制进入两条兼容路径，核验运行时成员 ID 和 COM 返回值。
+
                 original = descriptors[0]["edge"]
                 try:
                     original._oleobj_.GetTypeInfo()

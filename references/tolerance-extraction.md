@@ -1,18 +1,15 @@
-# 已显示尺寸公差提取（pilot）
+# Extracting tolerances from displayed dimensions
 
-`scripts/sw_tolerance_extract.py` 只读已保存的 SolidWorks 模型或图纸，提取当前配置的已显示尺寸、类型和公差边界到新的 CSV；不会修改模型，也不会覆盖已有文件。
+The pilot reader in `scripts/sw_tolerance_extract.py` inspects displayed dimensions in the active configuration of a saved SOLIDWORKS document. The intended output is a new CSV inside the project. Existing reports must remain unchanged. Every extraction requires review.
 
-```powershell
-python scripts/sw_tolerance_extract.py C:\work\part.SLDPRT --output C:\work\tolerances.csv
-```
+## Interpreting the CSV
 
-报告始终是 `review_required`（命令行退出码 2）。当前仅在 SolidWorks 2026 SP1.1 的临时零件中实测线性尺寸和双向公差：`+0.10/-0.05 mm` 与 COM 直接回读一致。角度尺寸的弧度转度数有离线测试，装配体、工程图、角度和其他 SolidWorks 版本尚未真机验证。
+- Linear values use millimeters. Angular values use degrees after conversion from radians.
+- Read `GetMinValue2` and `GetMaxValue2` bounds from their output parameters. The method return values are status codes.
+- A missing bound, unsupported dimension type or COM failure is an incomplete or skipped measurement. Never substitute zero.
+- For a bilateral tolerance such as +0.10/-0.05 mm, confirm both signs and the nominal dimension against the source.
+- Review escaped text before opening the CSV in spreadsheet software. Treat labels as data.
 
-- 只遍历当前配置已显示的尺寸；隐藏尺寸、其他配置和所有尺寸是否完整必须人工核对。
-- 接口返回不可用、异常或非支持的类型时，记录未完成或跳过，绝不把缺失公差当作零。
-- 线性尺寸使用 mm，角度尺寸使用度；不支持的尺寸种类跳过并提示。
-- CSV 对可能触发公式的文本增加转义；用户打开前仍应检查来源。
-- 命令采用受控 SolidWorks 会话；已有用户文档不会因本次读取被关闭。
-- 本命令与改名预览、孔位分析真机入口共用进程间互斥锁；其他客户端、旧命令和手动操作不受此锁保护，应避免同时修改或关闭正在读取的文档。
+Hidden dimensions and other configurations require separate checks. Do not infer drawing or assembly coverage from successful part measurements. Preserve user-opened documents and avoid concurrent edits. The lock shared with [rename previews](rename-preview.md) and hole inspection cannot prevent manual edits or activity from unrelated clients.
 
-实现思路参考社区贡献 [PR #36](https://github.com/wzyn20051216/solidworks-automation-skill/pull/36)。实际公差调用根据本地 2026 类型库和真机实测改写，`GetMinValue2` / `GetMaxValue2` 的返回值是状态码，实际边界从输出参数读取。
+Use only an enabled [MCP tool](mcp-server.md) for agent actions. If extraction is unavailable, state the limitation.

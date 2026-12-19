@@ -1,4 +1,4 @@
-"""只读探测改名副本中配合引用的持久 ID；不保存源文档。"""
+"""Solidworks mate reference probe regression."""
 from pathlib import Path
 import argparse
 import sys
@@ -27,14 +27,14 @@ def read(model):
             owner_extension = get_com_member(owner, "Extension")
             underlying = get_com_member(owner_extension, "GetCorresponding2", ref)
             if underlying is None:
-                raise AssertionError("无法解析配合在组件文档中的对象")
+                raise AssertionError("Cannot resolve mate in component document")
             identity = get_com_member(owner_extension, "GetPersistReference3", underlying)
             print("native types", type(identity).__name__, "component id", get_com_member(component, "GetID"), "parameter type", type(get_com_member(item, "EntityParams")).__name__, flush=True)
             print("reference", get_com_member(feature, "Name"), index,
                   get_com_member(component, "GetPathName"), get_com_member(item, "ReferenceType2"),
                   get_com_member(item, "EntityParams"), "persist len", len(identity or ()), flush=True)
             if not identity:
-                raise AssertionError("配合几何引用不支持持久 ID")
+                raise AssertionError("Mate reference has no persistent ID")
             records.append((identity, owner_extension))
     return records
 

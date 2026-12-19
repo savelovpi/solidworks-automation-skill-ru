@@ -1,4 +1,4 @@
-"""从三维零件与 DrawingSpec 自动出图，真实核验尺寸、基本尺寸、复合框及基准修饰。"""
+"""Generate a drawing from a 3D part and DrawingSpec, then check dimensions, basic dimensions, composite frames and datum modifiers."""
 import json
 from pathlib import Path
 import sys
@@ -11,7 +11,6 @@ from scripts.sw_part import sketch, sketch_rectangle, sketch_circle, extrude_bos
 from scripts.sw_session import SolidWorksSession
 from scripts.sw_drawing_package import generate_package
 from scripts.sw_rename_copy import _sha256
-from solidworks_week4_drawing_regression import _sheet_format_candidates
 
 
 def specification(source):
@@ -31,10 +30,10 @@ def specification(source):
     ]
     frame = {"characteristic": "position", "tolerance": "0.2", "diameter": True,
              "datums": [{"label": "A", "materialCondition": "M"}]}
-    return {"schemaVersion": "1.0", "sourceModel": str(source), "documentType": "part", "standard": "GB_T",
+    return {"schemaVersion": "1.0", "sourceModel": str(source), "documentType": "part", "standard": "ESKD",
             "projection": "first_angle", "paperSize": "A3", "modelSizeMm": [80, 60, 20], "scale": "1:1",
             "views": {"front": {"positionMm": [240, 190]}, "top": {"positionMm": [240, 85]}, "right": {"positionMm": [140, 190]}},
-            "templateCandidates": _sheet_format_candidates(), "insertModelDimensions": False, "requiredDimensions": rows,
+            "insertModelDimensions": False, "requiredDimensions": rows,
             "professionalAnnotations": {"centerMarks": [{"id": "CENTERS", "view": "front", "count": 4, "targets": ["holes"]}],
                                         "datums": [{"id": "DAT_A", "view": "front", "label": "A", "displayStyle": "square", "positionMm": [185, 160], "target": left}],
                                         "geometricTolerances": [{"id": "GDT_POSITION", "view": "front", "target": {"kind": "dimension", "dimensionId": "HOLES"},
@@ -44,13 +43,22 @@ def specification(source):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--source", type=Path, help="复用本测试先前生成的四孔板，仍只读打开")
+    parser.add_argument("--source", type=Path, help="Open a four-hole plate from an earlier run in read-only mode.")
     parser.add_argument("--paper-size", choices=("A3", "A2"), default="A3")
-    parser.add_argument("--mcp", action="store_true", help="通过现有 MCP 工具的真实注册函数执行")
-    parser.add_argument("--extra-dimensions", action="store_true", help="额外验证半径和两边夹角的原生尺寸")
-    parser.add_argument("--extended-gdt", action="store_true", help="公共基准、投影公差带及不等轮廓/CZ 的自动落图回归")
+    parser.add_argument("--mcp", action="store_true", help="Run through the local MCP tool manager. Requires SW_PROJECT_ROOT and uses its normal approval policy.")
+    parser.add_argument("--extra-dimensions", action="store_true", help="Also verify native radius and included-angle dimensions.")
+    parser.add_argument("--extended-gdt", action="store_true", help="Test common datums, projected zones and unequally disposed profile tolerances with a combined zone.")
     args = parser.parse_args()
-    root = Path(tempfile.mkdtemp(prefix="sw_gdt_generation_"))
+    project = None
+    if args.mcp:
+        import asyncio
+        sys.path.insert(0, str(ROOT / "mcp-server"))
+        import server
+        workspace = server.workspace.Workspace.configured()
+        project = workspace.project
+        if args.source:
+            workspace.check(args.source.absolute())
+    root = Path(tempfile.mkdtemp(prefix="sw_gdt_generation_", dir=project))
     source = root / (root.name + ".sldprt")
     with SolidWorksSession(version=2026, visible=True) as session:
         if args.source:
@@ -87,15 +95,12 @@ def main():
                  "targets": [spec["requiredDimensions"][0]["target"], spec["requiredDimensions"][1]["target"]]},
             ])
         spec["paperSize"] = args.paper_size
-        if args.paper_size != "A3":
-            parents = {Path(path).parent for path in spec["templateCandidates"]}
-            spec["templateCandidates"] = sorted({str(path) for parent in parents for path in parent.glob(args.paper_size.lower() + "*.slddrt")})
         (root / "spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
         if args.mcp:
-            sys.path.insert(0, str(ROOT / "mcp-server"))
-            import server
-            result = json.loads(server.solidworks_generate_drawing(server.SolidWorksGenerateDrawingInput(
-                spec_path=str(root / "spec.json"), output_dir=str(root / "delivery"), drawing_filename="generated.slddrw")))
+            arguments = {"params": {"spec_path": str(root / "spec.json"),
+                                    "output_dir": str(root / "delivery"),
+                                    "drawing_filename": "generated.slddrw"}}
+            result = json.loads(asyncio.run(server._gate.call_tool("solidworks_generate_drawing", arguments)))
         else:
             result = generate_package(spec, root / "delivery", "generated.slddrw")
         print(json.dumps({"status": result["status"], "native": result.get("native_validation"), "error": result.get("message"),

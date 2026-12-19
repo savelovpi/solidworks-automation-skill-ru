@@ -1,9 +1,9 @@
 """
 @file create_threaded_hole_template.py
-@brief 生成带内螺纹孔表达的 SolidWorks 样件。
+Generate a SOLIDWORKS test block with an internal metric thread.
 
-默认创建 M6x1 内螺纹盲孔：真实攻丝底孔 + 孔口倒角 + 属性 + 可见螺旋线。
-真实 Thread / CosmeticThread 特征会先尝试，失败时自动降级，不阻断可审查模型交付。
+The default M6 x 1 blind hole has a pilot cut and entry chamfer.
+The template tries native and cosmetic thread features before a visual fallback.
 """
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ sys.path.insert(0, str(PARENT_SCRIPT_DIR))
 from sw_appearance import set_document_appearance  # noqa: E402
 from sw_connect import create_empty_dispatch_variant, get_com_member, mm  # noqa: E402
 from sw_export import export_to_step  # noqa: E402
-from sw_part import extrude_boss, sketch, sketch_rectangle  # noqa: E402
+from sw_part import PLANE_NAME_ALIASES, extrude_boss, sketch, sketch_rectangle  # noqa: E402
 from sw_review import run_review, save_preview  # noqa: E402
 from sw_session import SolidWorksSession  # noqa: E402
 
@@ -73,7 +73,7 @@ FACE_CONFIGS = {
 
 @dataclass
 class ThreadedHoleParams:
-    """@brief 螺纹孔样件参数，单位均为 mm。"""
+    """Threaded block parameters in mm."""
 
     thread_label: str
     block_length_mm: float
@@ -95,27 +95,27 @@ class ThreadedHoleParams:
 
 
 def normalize_thread_key(value: str) -> str:
-    """@brief 将 M6、M6x1、M6x1.0 等写法归一到表键。"""
+    """Normalize M6, M6x1 and M6x1.0 to the same table key."""
     raw = value.strip().upper().replace(" ", "").replace("*", "X")
     if raw in THREAD_ALIASES:
         return THREAD_ALIASES[raw]
     if "X" not in raw:
-        raise ValueError(f"暂不支持的螺纹规格: {value}")
+        raise ValueError(f"Unsupported thread: {value}")
     major, pitch = raw.split("X", 1)
     try:
         pitch_value = float(pitch)
     except ValueError as exc:
-        raise ValueError(f"螺距格式错误: {value}") from exc
+        raise ValueError(f"Invalid pitch: {value}") from exc
     key = f"{major}X{pitch_value:g}"
     for known in THREAD_TABLE:
         known_major, known_pitch = known.split("X", 1)
         if known_major == major and abs(float(known_pitch) - pitch_value) < 1e-9:
             return known
-    raise ValueError(f"暂不支持的螺纹规格: {value}，可选: {', '.join(sorted(THREAD_ALIASES))}")
+    raise ValueError(f"Unsupported thread {value}. Choose from {', '.join(sorted(THREAD_ALIASES))}")
 
 
 def resolve_thread_spec(value: str, tap_drill_override: float | None = None) -> dict:
-    """@brief 解析 ISO 公制螺纹；表外规格必须显式提供攻丝底孔。"""
+    """Require an explicit tap drill for metric sizes outside the table."""
     try:
         key = normalize_thread_key(value)
     except ValueError:
@@ -142,63 +142,63 @@ def resolve_thread_spec(value: str, tap_drill_override: float | None = None) -> 
 
 
 def finite_number(name: str, value: float) -> float:
-    """@brief 校验有限数值。"""
+    """Check that a value is finite."""
     number = float(value)
     if not math.isfinite(number):
-        raise ValueError(f"{name} 必须是有限数值")
+        raise ValueError(f"{name} must be a finite number")
     return number
 
 
 def positive_number(name: str, value: float) -> float:
-    """@brief 校验正有限数值。"""
+    """Check that a value is positive and finite."""
     number = finite_number(name, value)
     if number <= 0.0:
-        raise ValueError(f"{name} 必须大于 0")
+        raise ValueError(f"{name} must be positive")
     return number
 
 
 def validate_basename(value: str) -> str:
-    """@brief 防止输出文件名逃离指定目录。"""
+    """Keep output filenames inside the designated directory."""
     name = str(value).strip()
     if not name or name in {".", ".."} or Path(name).name != name or any(char in name for char in '<>:"/\\|?*'):
-        raise ValueError("basename 必须是不含路径或 Windows 非法字符的文件名")
+        raise ValueError("basename must be a valid Windows filename without directory components")
     return name
 
 
 def face_config(face_name: str) -> dict:
-    """@brief 获取打孔面的坐标配置。"""
+    """Return the local coordinates for the drilling face."""
     key = face_name.strip().lower()
     if key not in FACE_CONFIGS:
-        raise ValueError(f"暂不支持的打孔面: {face_name}，可选: top/front/right")
+        raise ValueError(f"Unsupported face {face_name}. Choose top, front or right.")
     return FACE_CONFIGS[key]
 
 
 def assert_feature(feature, label: str):
-    """@brief 检查 SolidWorks 特征对象。"""
+    """Check the returned SOLIDWORKS feature."""
     if feature is None:
-        raise RuntimeError(f"{label} 创建失败")
-    print(f"OK {label}: {getattr(feature, 'Name', '<未命名>')}")
+        raise RuntimeError(f"Could not create {label}")
+    print(f"OK {label}: {getattr(feature, 'Name', '<unnamed>')}")
     return feature
 
 
 def clear(model) -> None:
-    """@brief 清空选择集。"""
+    """Clear the selection."""
     model.ClearSelection2(True)
 
 
 def hide_reference_planes(model) -> None:
-    """@brief 导出预览前隐藏参考平面，避免构造几何污染交付图。"""
+    """Hide reference planes before exporting a preview."""
     clear(model)
     try:
         if bool(get_com_member(model, "GetVisibilityOfConstructPlanes")):
             get_com_member(model, "ViewDispRefplanes")
     except Exception as exc:
-        print(f"WARN 隐藏参考平面失败: {exc}")
+        print(f"WARN Could not hide reference planes: {exc}")
     clear(model)
 
 
 def hide_visible_thread_sketch(model, params: ThreadedHoleParams) -> bool:
-    """@brief 隐藏可见螺旋线草图，避免透过实体显示的虚线污染标准预览。"""
+    """Hide the helix sketch to keep hidden lines out of the standard preview."""
     name = f"Sketch_{params.thread_label}_Visible_Internal_Thread_Helix"
     clear(model)
     feature = model.FeatureByName(name)
@@ -211,13 +211,9 @@ def hide_visible_thread_sketch(model, params: ThreadedHoleParams) -> bool:
 
 
 def select_plane(model, plane_name: str) -> str:
-    """@brief 兼容中英文基准面名称并选择。"""
+    """Select a reference plane by a configured alias."""
     clear(model)
-    aliases = {
-        "Front Plane": ("Front Plane", "前视基准面"),
-        "Top Plane": ("Top Plane", "上视基准面"),
-        "Right Plane": ("Right Plane", "右视基准面"),
-    }[plane_name]
+    aliases = PLANE_NAME_ALIASES[plane_name]
     for name in aliases:
         selected = model.Extension.SelectByID2(
             name,
@@ -232,17 +228,17 @@ def select_plane(model, plane_name: str) -> str:
         )
         if selected:
             return name
-    raise RuntimeError(f"无法选择基准面: {plane_name}")
+    raise RuntimeError(f"Could not select reference plane: {plane_name}")
 
 
 def current_sketch_name(model, fallback: str) -> str:
-    """@brief 获取当前草图名称。"""
+    """Return the current sketch name."""
     active = model.SketchManager.ActiveSketch
     return active.Name if active else fallback
 
 
 def create_offset_plane(model, name: str, base_plane: str, offset_mm: float) -> str:
-    """@brief 从指定基准面偏移创建打孔起始参考平面。"""
+    """Offset the specified plane to the drilling face."""
     if model.FeatureByName(name):
         return name
     select_plane(model, base_plane)
@@ -252,7 +248,7 @@ def create_offset_plane(model, name: str, base_plane: str, offset_mm: float) -> 
 
 
 def select_sketch(model, name: str) -> None:
-    """@brief 选择指定草图。"""
+    """Select a sketch by name."""
     clear(model)
     selected = model.Extension.SelectByID2(
         name,
@@ -266,11 +262,11 @@ def select_sketch(model, name: str) -> None:
         0,
     )
     if not selected:
-        raise RuntimeError(f"无法选择草图: {name}")
+        raise RuntimeError(f"Could not select sketch: {name}")
 
 
 def cut_hole_from_sketch(model, sketch_name: str, depth_mm: float, label: str, through: bool = False):
-    """@brief 按草图创建定深或完全贯穿的切除。"""
+    """Cut a blind or Through All pilot from the sketch."""
     select_sketch(model, sketch_name)
     end_condition = SW_END_COND_THROUGH_ALL if through else SW_END_COND_BLIND
     feature = model.FeatureManager.FeatureCut4(
@@ -284,7 +280,7 @@ def cut_hole_from_sketch(model, sketch_name: str, depth_mm: float, label: str, t
 
 
 def circle_center_radius(edge):
-    """@brief 读取圆边圆心和半径。"""
+    """Read the circular edge center and radius."""
     try:
         curve = get_com_member(edge, "GetCurve")
         if not curve or not get_com_member(curve, "IsCircle"):
@@ -296,7 +292,7 @@ def circle_center_radius(edge):
 
 
 def all_edges(model):
-    """@brief 枚举实体所有边线。"""
+    """Enumerate all solid body edges."""
     model.ForceRebuild3(False)
     edges = []
     for body in get_com_member(model, "GetBodies2", SW_SOLID_BODY, False) or []:
@@ -305,7 +301,7 @@ def all_edges(model):
 
 
 def model_point_from_local(params: ThreadedHoleParams, u_m: float, v_m: float, axis_m: float) -> tuple[float, float, float]:
-    """@brief 将打孔面局部坐标转换为模型 XYZ 坐标。"""
+    """Convert drilling face coordinates to model XYZ coordinates."""
     config = face_config(params.hole_face)
     coords = [0.0, 0.0, 0.0]
     coords[config["plane_axes"][0]] = u_m
@@ -315,7 +311,7 @@ def model_point_from_local(params: ThreadedHoleParams, u_m: float, v_m: float, a
 
 
 def locate_hole_mouth_edge(model, params: ThreadedHoleParams, select: bool = True):
-    """@brief 定位打孔起始面的孔口圆边和圆心。"""
+    """Locate the circular entry edge and its center."""
     config = face_config(params.hole_face)
     axis_index = config["axis"]
     u_index, v_index = config["plane_axes"]
@@ -337,41 +333,41 @@ def locate_hole_mouth_edge(model, params: ThreadedHoleParams, select: bool = Tru
         if center_matches and radius_matches:
             if not select or edge.Select2(False, 0):
                 return edge, center
-    raise RuntimeError("未找到打孔起始面的孔口圆边")
+    raise RuntimeError("No circular entry edge found on the drilling face")
 
 
 def select_hole_mouth_edge(model, params: ThreadedHoleParams):
-    """@brief 选择打孔起始面的孔口圆边。"""
+    """Select the circular entry edge."""
     edge, _center = locate_hole_mouth_edge(model, params, select=True)
     return edge
 
 
 def add_hole_mouth_chamfer(model, params: ThreadedHoleParams):
-    """@brief 给孔口添加 45 度小倒角。"""
+    """Add a 45-degree entry chamfer."""
     select_hole_mouth_edge(model, params)
     feature = model.FeatureManager.InsertFeatureChamfer(
         4, 1, mm(params.mouth_chamfer_mm), math.pi / 4.0, 0, 0, 0, 0
     )
-    assert_feature(feature, "孔口倒角").Name = "Chamfer_Thread_Mouth"
+    assert_feature(feature, "Hole entry chamfer").Name = "Chamfer_Thread_Mouth"
     clear(model)
     return feature
 
 
 def add_real_thread_feature(model, params: ThreadedHoleParams):
-    """@brief 尝试添加 SolidWorks 真实 Thread 特征。"""
+    """Attempt to create a native SOLIDWORKS Thread feature."""
     edge, _center = locate_hole_mouth_edge(model, params, select=False)
     thread_data = model.FeatureManager.CreateDefinition(SW_FM_SWEEP_THREAD)
     if thread_data is None:
-        raise RuntimeError("CreateDefinition(swFmSweepThread) 返回 None")
+        raise RuntimeError("CreateDefinition(swFmSweepThread) returned None")
 
     try:
         thread_data.InitializeThreadData()
     except Exception as exc:
-        print(f"WARN InitializeThreadData 跳过: {exc}")
+        print(f"WARN Skipped InitializeThreadData: {exc}")
 
     clear(model)
     if not edge.Select2(False, 1):
-        raise RuntimeError("选择孔口圆边失败，ThreadFeatureData 要求该引用的选择标记为 1")
+        raise RuntimeError("ThreadFeatureData requires the hole entry edge with selection mark 1")
 
     end_condition = SW_THREAD_END_REVOLUTIONS if params.through_hole else SW_THREAD_END_BLIND
     end_value = (
@@ -395,23 +391,23 @@ def add_real_thread_feature(model, params: ThreadedHoleParams):
             setattr(thread_data, attr, value)
             print(f"  {attr}={value}")
         except Exception as exc:
-            print(f"WARN 设置 {attr} 失败: {exc}")
+            print(f"WARN Could not set {attr}: {exc}")
 
     feature = model.FeatureManager.CreateFeature(thread_data)
     if feature is None:
-        raise RuntimeError("CreateFeature(ThreadFeatureData) 返回 None")
+        raise RuntimeError("CreateFeature(ThreadFeatureData) returned None")
     end_label = "Through" if params.through_hole else "Blind"
     hand_label = "RH" if params.right_handed else "LH"
     feature.Name = f"Thread_{params.thread_label}_Internal_{end_label}_{hand_label}"
-    return assert_feature(feature, f"{params.thread_label} 真实内螺纹")
+    return assert_feature(feature, f"{params.thread_label} modeled internal thread")
 
 
 def add_cosmetic_thread_feature(model, params: ThreadedHoleParams):
-    """@brief 添加 SolidWorks Cosmetic Thread 螺纹表达。"""
+    """Add a SOLIDWORKS cosmetic thread."""
     edge = select_hole_mouth_edge(model, params)
     clear(model)
     if not edge.Select2(False, 0):
-        raise RuntimeError("选择孔口圆边失败，无法创建 Cosmetic Thread")
+        raise RuntimeError("Cannot create a cosmetic thread without the entry edge")
     end_condition = SW_COSMETIC_END_THROUGH if params.through_hole else SW_COSMETIC_END_BLIND
     hand_note = "RH" if params.right_handed else "LH"
     feature = model.FeatureManager.InsertCosmeticThread3(
@@ -424,21 +420,21 @@ def add_cosmetic_thread_feature(model, params: ThreadedHoleParams):
         f"{params.thread_label} - {params.thread_class} {hand_note}",
     )
     if feature is None:
-        raise RuntimeError("InsertCosmeticThread3 返回 None")
+        raise RuntimeError("InsertCosmeticThread3 returned None")
     end_label = "Through" if params.through_hole else "Blind"
     feature.Name = f"CosmeticThread_{params.thread_label}_Internal_{end_label}_{hand_note}"
     clear(model)
-    return assert_feature(feature, f"{params.thread_label} 装饰螺纹")
+    return assert_feature(feature, f"{params.thread_label} cosmetic thread")
 
 
 def visible_helix_plan(params: ThreadedHoleParams) -> dict:
-    """@brief 返回保持真实螺距且不越过孔底/出口的螺旋线采样计划。"""
+    """Sample the helix at the requested pitch within the pilot depth."""
     start_offset_mm = min(0.3, params.thread_depth_mm * 0.1)
     maximum_depth_mm = params.block_thickness_mm if params.through_hole else params.pilot_depth_mm
     end_depth_mm = min(params.thread_depth_mm, maximum_depth_mm)
     axial_depth_mm = end_depth_mm - start_offset_mm
     if axial_depth_mm <= 0.0:
-        raise ValueError("可见螺旋线的有效轴向深度必须大于 0")
+        raise ValueError("The helix requires a positive axial length")
     turns = axial_depth_mm / params.pitch_mm
     segment_count = max(32, int(math.ceil(turns * 32.0)))
     return {
@@ -450,7 +446,7 @@ def visible_helix_plan(params: ThreadedHoleParams) -> dict:
 
 
 def add_visible_thread_helix(model, params: ThreadedHoleParams) -> int:
-    """@brief 用 3D 草图短线段生成可见内螺纹螺旋线。"""
+    """Approximate a visible internal thread helix with 3D sketch segments."""
     _edge, mouth_center = locate_hole_mouth_edge(model, params, select=False)
     config = face_config(params.hole_face)
     axis_index = config["axis"]
@@ -495,27 +491,27 @@ def add_visible_thread_helix(model, params: ThreadedHoleParams) -> int:
     feature = model.FeatureByName(sketch_name)
     if feature:
         feature.Name = f"Sketch_{params.thread_label}_Visible_Internal_Thread_Helix"
-    print(f"OK 可见螺纹螺旋线: {created} 段, {turns:.3f} 圈")
+    print(f"OK Visible helix with {created} segments and {turns:.3f} turns")
     return created
 
 
 def write_thread_properties(model, params: ThreadedHoleParams, thread_status: str, visible_segments: int) -> None:
-    """@brief 写入模型自定义属性。"""
+    """Write model custom properties."""
     manager = model.Extension.CustomPropertyManager("")
-    manager.Add3("螺纹规格", 30, f"{params.thread_label} internal thread", 2)
-    manager.Add3("攻丝底孔", 30, f"{params.tap_drill_diameter_mm} mm", 2)
-    manager.Add3("螺纹深度", 30, f"{params.thread_depth_mm} mm", 2)
-    manager.Add3("底孔深度", 30, f"{params.pilot_depth_mm} mm", 2)
-    manager.Add3("螺纹公差等级", 30, params.thread_class, 2)
-    manager.Add3("螺纹旋向", 30, "RH" if params.right_handed else "LH", 2)
-    manager.Add3("孔终止条件", 30, "through" if params.through_hole else "blind", 2)
-    manager.Add3("螺纹状态", 30, thread_status, 2)
-    manager.Add3("可见螺纹螺旋线", 30, f"{visible_segments} segments", 2)
-    manager.Add3("螺纹建模说明", 30, "底孔和孔口倒角为真实几何；Thread/CosmeticThread 失败时以属性和 3D 螺旋线表达。", 2)
+    manager.Add3("Thread specification", 30, f"{params.thread_label} internal thread", 2)
+    manager.Add3("Tap drill", 30, f"{params.tap_drill_diameter_mm} mm", 2)
+    manager.Add3("Thread depth", 30, f"{params.thread_depth_mm} mm", 2)
+    manager.Add3("Pilot depth", 30, f"{params.pilot_depth_mm} mm", 2)
+    manager.Add3("Thread class", 30, params.thread_class, 2)
+    manager.Add3("Thread hand", 30, "RH" if params.right_handed else "LH", 2)
+    manager.Add3("Hole end condition", 30, "through" if params.through_hole else "blind", 2)
+    manager.Add3("Thread status", 30, thread_status, 2)
+    manager.Add3("Visible helix", 30, f"{visible_segments} segments", 2)
+    manager.Add3("Thread representation", 30, "The pilot and entry chamfer are solid geometry. A sketch helix is a visual aid only.", 2)
 
 
 def build_params(args) -> ThreadedHoleParams:
-    """@brief 从命令行参数生成螺纹孔参数。"""
+    """Build thread parameters from command-line arguments."""
     block_length = positive_number("block_length", args.block_length)
     block_width = positive_number("block_width", args.block_width)
     block_thickness = positive_number("block_thickness", args.block_thickness)
@@ -528,7 +524,7 @@ def build_params(args) -> ThreadedHoleParams:
     pitch = positive_number("pitch", spec["pitch_mm"])
     tap_drill = positive_number("tap_drill", spec["tap_drill_mm"])
     if tap_drill >= nominal:
-        raise ValueError("攻丝底孔直径必须小于螺纹公称直径")
+        raise ValueError("The pilot diameter must be smaller than the nominal thread diameter")
 
     thread_depth = args.thread_depth
     if thread_depth is None:
@@ -537,36 +533,36 @@ def build_params(args) -> ThreadedHoleParams:
     pilot_depth = args.pilot_depth
     if args.through:
         if pilot_depth is not None and not math.isclose(float(pilot_depth), block_thickness, rel_tol=0.0, abs_tol=1e-9):
-            raise ValueError("贯穿孔的 pilot_depth 由零件厚度决定，请删除 --pilot-depth")
+            raise ValueError("A through pilot uses the block thickness. Omit --pilot-depth.")
         pilot_depth = block_thickness
         if thread_depth > block_thickness:
-            raise ValueError("贯穿孔的螺纹深度不能大于零件厚度")
+            raise ValueError("The thread depth cannot exceed the part thickness")
     else:
         if pilot_depth is None:
             pilot_depth = min(thread_depth + max(pitch, 1.0), block_thickness - 1.0)
         pilot_depth = positive_number("pilot_depth", pilot_depth)
         if pilot_depth >= block_thickness:
-            raise ValueError("盲孔底孔深度不能大于等于零件厚度；需要贯穿孔请传 --through")
+            raise ValueError("A blind pilot must be shallower than the block thickness. Use --through for a through hole.")
         if thread_depth > pilot_depth:
-            raise ValueError("螺纹深度不能大于底孔深度")
+            raise ValueError("The thread depth cannot exceed the pilot depth")
 
     required_radius = max(nominal / 2.0, tap_drill / 2.0 + mouth_chamfer)
     if abs(hole_x) + required_radius >= block_length / 2.0:
-        raise ValueError("孔位 X 超出基体可用范围，未保留螺纹大径/倒角边界")
+        raise ValueError("The hole X coordinate leaves insufficient edge clearance for the thread and chamfer")
     if abs(hole_y) + required_radius >= block_width / 2.0:
-        raise ValueError("孔位 Y 超出基体可用范围，未保留螺纹大径/倒角边界")
+        raise ValueError("The hole Y coordinate leaves insufficient edge clearance for the thread and chamfer")
 
     hole_face = args.hole_face.strip().lower()
     face_config(hole_face)
     thread_class = str(getattr(args, "thread_class", "6H")).strip()
     if not thread_class:
-        raise ValueError("thread_class 不能为空")
+        raise ValueError("thread_class cannot be empty")
     handedness = str(getattr(args, "handedness", "right")).strip().lower()
     if handedness not in {"right", "left"}:
-        raise ValueError("handedness 必须为 right 或 left")
+        raise ValueError("handedness must be right or left")
     visible_thread_mode = str(getattr(args, "visible_thread", "fallback")).strip().lower()
     if visible_thread_mode not in {"fallback", "always", "never"}:
-        raise ValueError("visible_thread 必须为 fallback、always 或 never")
+        raise ValueError("visible_thread must be fallback, always or never")
     return ThreadedHoleParams(
         thread_label=spec["label"],
         block_length_mm=block_length,
@@ -589,12 +585,12 @@ def build_params(args) -> ThreadedHoleParams:
 
 
 def collect_thread_feature_evidence(model, params: ThreadedHoleParams, visible_segments: int) -> dict:
-    """@brief 重建后回读特征树，不把 COM 返回对象等同于持久化成功。"""
+    """Check the actual feature tree after rebuilding."""
     features = []
     guard = 0
 
     def traverse(feature, next_member: str, parent: str | None = None) -> None:
-        """@brief 遍历同级特征及其子特征；CosmeticThread 通常挂在切除特征下。"""
+        """Walk sibling and child features, including cosmetic threads under a cut."""
         nonlocal guard
         while feature is not None and guard < 10000:
             name = str(get_com_member(feature, "Name") or "")
@@ -629,18 +625,18 @@ def collect_thread_feature_evidence(model, params: ThreadedHoleParams, visible_s
 
 
 def require_thread_representation(evidence: dict) -> str:
-    """@brief 要求重建后存在真实、装饰或证据螺旋线之一。"""
+    """Require a native thread, cosmetic thread or visible helix after rebuilding."""
     representation = str(evidence.get("representation") or "metadata-only")
     if representation == "metadata-only":
         raise RuntimeError(
-            "重建后未找到 Thread、CosmeticThread 或可见螺旋线；"
-            "只有自定义属性不得标记为已验证交付"
+            "No Thread, CosmeticThread or visible helix remained after rebuilding. "
+            "metadata alone cannot verify the thread"
         )
     return f"{representation}-verified"
 
 
 def create_threaded_hole_block(params: ThreadedHoleParams, output_dir: Path, basename: str):
-    """@brief 创建螺纹孔样件并保存导出审查。"""
+    """Create, save, export and review the threaded test block."""
     basename = validate_basename(basename)
     output_dir.mkdir(parents=True, exist_ok=True)
     part_path = output_dir / f"{basename}.SLDPRT"
@@ -658,7 +654,7 @@ def create_threaded_hole_block(params: ThreadedHoleParams, output_dir: Path, bas
     with sketch(model, config["base_plane"]) as base_sketch:
         sketch_rectangle(model, 0, 0, mm(params.block_length_mm), mm(params.block_width_mm))
     base_feature = extrude_boss(model, base_sketch, mm(params.block_thickness_mm), direction=False)
-    assert_feature(base_feature, "基体").Name = "Boss_Thread_Test_Block"
+    assert_feature(base_feature, "Base block").Name = "Boss_Thread_Test_Block"
 
     top_plane = create_offset_plane(model, "Plane_Hole_Start", config["base_plane"], params.block_thickness_mm)
     clear(model)
@@ -676,7 +672,7 @@ def create_threaded_hole_block(params: ThreadedHoleParams, output_dir: Path, bas
         model,
         hole_sketch,
         params.pilot_depth_mm,
-        f"{params.thread_label} 攻丝底孔 {params.tap_drill_diameter_mm}mm",
+        f"{params.thread_label} pilot hole, {params.tap_drill_diameter_mm} mm",
         through=params.through_hole,
     )
     cut_feature.Name = f"Cut_{params.thread_label}_Tap_Drill"
@@ -687,13 +683,13 @@ def create_threaded_hole_block(params: ThreadedHoleParams, output_dir: Path, bas
         thread_attempts.append({"method": "ThreadFeatureData", "result": "created"})
     except Exception as exc:
         thread_attempts.append({"method": "ThreadFeatureData", "result": "failed", "error": str(exc)})
-        print(f"WARN 真实 Thread 特征失败，尝试 Cosmetic Thread: {exc}")
+        print(f"WARN Native thread failed. Trying a cosmetic thread: {exc}")
         try:
             add_cosmetic_thread_feature(model, params)
             thread_attempts.append({"method": "CosmeticThread", "result": "created"})
         except Exception as cosmetic_exc:
             thread_attempts.append({"method": "CosmeticThread", "result": "failed", "error": str(cosmetic_exc)})
-            print(f"WARN Cosmetic Thread 也失败，降级为属性和可见螺旋线: {cosmetic_exc}")
+            print(f"WARN Cosmetic thread failed. Check the selected visual fallback: {cosmetic_exc}")
 
     model.ForceRebuild3(False)
     preliminary_evidence = collect_thread_feature_evidence(model, params, visible_segments=0)
@@ -708,7 +704,7 @@ def create_threaded_hole_block(params: ThreadedHoleParams, output_dir: Path, bas
     model.ForceRebuild3(False)
     thread_evidence = collect_thread_feature_evidence(model, params, visible_segments)
     if not thread_evidence["has_tap_drill_cut"] or not thread_evidence["has_mouth_chamfer"]:
-        raise RuntimeError("重建后未找到攻丝底孔切除或孔口倒角，停止交付")
+        raise RuntimeError("Pilot cut or entry chamfer missing after rebuild. Delivery stopped.")
     thread_status = require_thread_representation(thread_evidence)
     write_thread_properties(model, params, thread_status, visible_segments)
     hide_reference_planes(model)
@@ -719,7 +715,7 @@ def create_threaded_hole_block(params: ThreadedHoleParams, output_dir: Path, bas
         thread_evidence_preview_path = output_dir / f"{basename}_thread_evidence.bmp"
         save_preview(model, thread_evidence_preview_path, "isometric")
         if not hide_visible_thread_sketch(model, params):
-            print("WARN 可见螺旋线草图隐藏失败，标准预览可能出现穿透实体的草图线")
+            print("WARN The helix sketch is still visible and may appear through the solid in previews.")
 
     param_path.write_text(
         json.dumps(
@@ -738,9 +734,9 @@ def create_threaded_hole_block(params: ThreadedHoleParams, output_dir: Path, bas
         encoding="utf-8",
     )
     if not session.save(model, str(part_path)):
-        raise RuntimeError(f"保存失败: {part_path}")
+        raise RuntimeError(f"Save failed: {part_path}")
     if not export_to_step(model, str(step_path)):
-        raise RuntimeError(f"STEP 导出失败: {step_path}")
+        raise RuntimeError(f"STEP export failed: {step_path}")
 
     expected_outputs = [str(part_path), str(step_path), str(param_path)]
     if thread_evidence_preview_path is not None:
@@ -751,9 +747,9 @@ def create_threaded_hole_block(params: ThreadedHoleParams, output_dir: Path, bas
         basename=basename,
         expected_outputs=expected_outputs,
     )
-    print(f"审查报告: {report_path}")
-    print(f"审查状态: {report['evaluation']['status']} / {report['evaluation']['score']}")
-    print(f"螺纹状态: {thread_status}")
+    print(f"Review report: {report_path}")
+    print(f"Review result: {report['evaluation']['status']} / {report['evaluation']['score']}")
+    print(f"Thread status: {thread_status}")
     return {
         "part_path": str(part_path),
         "step_path": str(step_path),
@@ -766,40 +762,40 @@ def create_threaded_hole_block(params: ThreadedHoleParams, output_dir: Path, bas
 
 
 def parse_args():
-    """@brief 解析命令行参数。"""
-    parser = argparse.ArgumentParser(description="生成 SolidWorks 内螺纹孔样件。")
-    parser.add_argument("--thread", default="M6", help="螺纹规格，默认 M6；支持 M3/M4/M5/M6/M8/M10/M12 或 M6x1.0。")
-    parser.add_argument("--block-length", type=float, default=40.0, help="基体长度 mm。")
-    parser.add_argument("--block-width", type=float, default=30.0, help="基体宽度 mm。")
-    parser.add_argument("--block-thickness", type=float, default=16.0, help="基体厚度 mm。")
-    parser.add_argument("--hole-x", type=float, default=0.0, help="孔中心 X 坐标 mm。")
-    parser.add_argument("--hole-y", type=float, default=0.0, help="孔中心 Y 坐标 mm。")
-    parser.add_argument("--tap-drill", type=float, help="覆盖默认攻丝底孔直径 mm。")
-    parser.add_argument("--pilot-depth", type=float, help="底孔深度 mm；不传则按螺纹深度和厚度估算。")
-    parser.add_argument("--thread-depth", type=float, help="螺纹深度 mm；不传默认约 2D。")
-    parser.add_argument("--mouth-chamfer", type=float, default=0.6, help="孔口 45 度倒角距离 mm。")
-    parser.add_argument("--through", action="store_true", help="使用 Through All 生成贯穿底孔并使用贯穿装饰螺纹。")
-    parser.add_argument("--hole-face", choices=sorted(FACE_CONFIGS), default="top", help="打孔面，默认 top；也可选 front/right。")
-    parser.add_argument("--thread-class", default="6H", help="内螺纹公差等级，默认 6H。")
-    parser.add_argument("--handedness", choices=("right", "left"), default="right", help="螺纹旋向，默认右旋。")
+    """Parse command-line options."""
+    parser = argparse.ArgumentParser(description="Generate a SOLIDWORKS test block with an internal thread.")
+    parser.add_argument("--thread", default="M6", help="Metric size, default M6. Supports M3, M4, M5, M6, M8, M10, M12 or an explicit pitch such as M6x1.")
+    parser.add_argument("--block-length", type=float, default=40.0, help="Block length in mm.")
+    parser.add_argument("--block-width", type=float, default=30.0, help="Block width in mm.")
+    parser.add_argument("--block-thickness", type=float, default=16.0, help="Block thickness in mm.")
+    parser.add_argument("--hole-x", type=float, default=0.0, help="Local hole center X in mm.")
+    parser.add_argument("--hole-y", type=float, default=0.0, help="Local hole center Y in mm.")
+    parser.add_argument("--tap-drill", type=float, help="Override the tap drill diameter in mm.")
+    parser.add_argument("--pilot-depth", type=float, help="Pilot depth in mm. Defaults to an estimate from thread depth and stock thickness.")
+    parser.add_argument("--thread-depth", type=float, help="Thread depth in mm. Defaults to about twice the nominal diameter.")
+    parser.add_argument("--mouth-chamfer", type=float, default=0.6, help="45-degree entry chamfer distance in mm.")
+    parser.add_argument("--through", action="store_true", help="Use Through All for the pilot cut and a through cosmetic thread.")
+    parser.add_argument("--hole-face", choices=sorted(FACE_CONFIGS), default="top", help="Drilling face. Defaults to top.")
+    parser.add_argument("--thread-class", default="6H", help="Internal thread tolerance class. Defaults to 6H.")
+    parser.add_argument("--handedness", choices=("right", "left"), default="right", help="Thread hand. Defaults to right.")
     parser.add_argument(
         "--visible-thread",
         choices=("fallback", "always", "never"),
         default="fallback",
-        help="3D 草图螺旋线策略：fallback 仅在 Thread/CosmeticThread 未持久化时创建。",
+        help="Use fallback for a 3D helix only if native and cosmetic threads fail to persist.",
     )
-    parser.add_argument("--basename", help="输出文件名前缀；不传则按螺纹规格生成。")
+    parser.add_argument("--basename", help="Output basename. Defaults to a name based on the thread size.")
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path.cwd() / "solidworks_threaded_hole_output",
-        help="输出目录。",
+        help="Output directory.",
     )
     return parser.parse_args()
 
 
 def main() -> int:
-    """@brief 命令行入口。"""
+    """Command-line entry point."""
     args = parse_args()
     params = build_params(args)
     basename = validate_basename(args.basename or f"{params.thread_label.replace('.', '_')}_Internal_Threaded_Hole_Block")

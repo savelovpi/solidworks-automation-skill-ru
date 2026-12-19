@@ -1,13 +1,12 @@
 """
-SolidWorks 测量与自检工具。
+SOLIDWORKS measurement and self-check utilities.
 
-面向机械设计工程师最常用的三类自检证据：
-1. 质量属性（质量、体积、表面积、质心、惯性矩）
-2. 包围盒（含轴向尺寸，用于判断零件能否放进箱体/托盘）
-3. 装配体干涉检查（把 InterferenceDetectionManager 封装成可审计结果）
+Three common evidence categories for mechanical design:
+1. Mass properties (mass, volume, area, center of mass, moments of inertia).
+2. Bounding boxes with axial dimensions for enclosure/tray fit checks.
+3. Assembly interference detection with auditable results.
 
-设计约束：所有函数都返回结构化字典而非抛裸异常，便于 MCP 层把失败原因和
-"下一步该怎么做"一起交给用户；但连接类错误仍然向上抛，由 MCP 层统一包装。
+Functions return structured dictionaries rather than raw exceptions so MCP can provide failure reasons and next steps. Connection errors still propagate for centralized MCP handling.
 """
 from __future__ import annotations
 
@@ -26,13 +25,13 @@ _MASS_STATUS_LABELS = {
     2: "failed",
 }
 
-# 单位换算：SolidWorks 质量属性返回 SI（kg, m, m^2, m^3, kg*m^2）
+# Unit conversion: SOLIDWORKS mass properties use SI (kg, m, m^2, m^3, kg*m^2).
 _MM_PER_M = 1000.0
 _KG_TO_G = 1000.0
 
 
 def _safe_member(obj, name, *args, default=None):
-    """@brief 安全读取 COM 成员，失败时返回默认值。"""
+    """@brief Read COM members safely; return a default on failure."""
     try:
         member = getattr(obj, name)
         value = member(*args) if args or callable(member) else member
@@ -42,7 +41,7 @@ def _safe_member(obj, name, *args, default=None):
 
 
 def _round(value, digits=6):
-    """@brief 数值安全取整，None 原样返回。"""
+    """@brief Round numeric values safely; preserve None."""
     if value is None:
         return None
     try:
@@ -59,28 +58,18 @@ _DEFAULT_DENSITY_KG_M3 = 1000.0
 
 def collect_mass_properties(model, density_kg_m3=None):
     """
-    读取零件或装配体的质量属性。
+    Read part or assembly mass properties.
 
-    参数:
-        model: IModelDoc2 对象。
-        density_kg_m3: 可选的材料密度（kg/m³）。为 None 时使用文档当前密度；
-            未分配材料的文档 SolidWorks 按 1000 kg/m³ 计算，此时结果不可直接
-            用于工程判断。
+    Args:
+        model: IModelDoc2.
+        density_kg_m3: Optional material density (kg/m³). None uses the document density. Documents without assigned material use the SOLIDWORKS default of 1000 kg/m³, so results cannot directly support engineering decisions.
 
-    返回:
-        dict，包含 mass_g / volume_mm3 / surface_area_mm2 / center_of_mass_mm 等。
+    Returns:
+        dict including mass_g, volume_mm3, surface_area_mm2, and center_of_mass_mm.
 
-    说明:
-        质量属性通过 ``IModelDocExtension.CreateMassProperty`` 获取，这是官方
-        推荐的 Automation 接口；不要用仅支持进程内非托管 C++ 的
-        ``IGetMassProperties``。
+    Use IModelDocExtension.CreateMassProperty, the recommended Automation interface; IGetMassProperties supports only in-process unmanaged C++. Set density with the swMaterialPropertyDensity (7) preference. IMassProperty.Density is read-only and SetOverrideMass is not a valid member; both failed upstream machine checks.
 
-        密度通过 ``swMaterialPropertyDensity``(7) 偏好项设置。``IMassProperty.Density``
-        是**只读**属性，``SetOverrideMass`` 并非有效成员——这两条路径真机实测都不可用。
-
-    注意:
-        设置密度偏好项会**修改当前文档**的密度设定。若只做临时估算，请在调用后
-        自行恢复原值（返回值中的 ``previous_density_kg_m3`` 可用于恢复）。
+    Setting the density preference changes the current document. For temporary estimates, restore the previous value after the call using previous_density_kg_m3 from the result.
     """
     result = {
         "units": {"mass": "g", "length": "mm", "volume": "mm3", "area": "mm2", "inertia": "kg*mm2"},
@@ -99,21 +88,21 @@ def collect_mass_properties(model, density_kg_m3=None):
     result["material"] = material
     result["material_assigned"] = bool(material)
     if not material:
-        # 这是工程提醒而非执行错误：质量数值本身算得出来，只是密度是默认值。
+        # Engineering caution, not execution failure: mass can be calculated, but density is only a default.
         result["warnings"] = [
-            "文档未分配材料，SolidWorks 按默认密度（1000 kg/m³）计算；"
-            "质量结果不可直接用于工程判断，请分配材料或显式传入 density_kg_m3。"
+            "Document has no material assigned, SolidWorks Using default density (1000 kg/m³)for calculation. "
+            "Do not use this mass for engineering decisions. Assign a material or explicitly specify density_kg_m3."
         ]
 
     try:
         extension = get_com_member(model, "Extension")
         mass_property = get_com_member(extension, "CreateMassProperty")
     except Exception as exc:
-        result["errors"].append(f"创建质量属性对象失败: {exc}")
+        result["errors"].append(f"Cannot create mass properties object. {exc}")
         return result
 
     if mass_property is None:
-        result["errors"].append("CreateMassProperty 返回空对象")
+        result["errors"].append("CreateMassProperty returned no object")
         return result
 
     if density_kg_m3 is not None:
@@ -124,19 +113,19 @@ def collect_mass_properties(model, density_kg_m3=None):
             result["density_overridden"] = True
         except Exception as exc:
             result["density_overridden"] = False
-            result["errors"].append(f"设置密度失败，将使用文档当前密度: {exc}")
+            result["errors"].append(f"Cannot set density. Using document density. {exc}")
 
     def read(name, *args):
-        """@brief 读取一个质量属性成员并记录失败原因。"""
+        """@brief Read one mass-property member and record failures."""
         try:
             member = getattr(mass_property, name)
             return member(*args) if args or callable(member) else member
         except Exception as exc:
-            result["errors"].append(f"{name} 读取失败: {exc}")
+            result["errors"].append(f"{name} read failed. {exc}")
             return None
 
-    # IMassProperty.Status 在部分版本（实测 SW2024 SP5）不可用。它只是诊断字段，
-    # 缺失时不应记入 errors，否则每次测量都会带一条无意义的告警。
+    # IMassProperty.Status is unavailable in some versions (observed with SW2024 SP5). It is diagnostic only;
+    # do not add its absence to errors, otherwise every measurement gains a meaningless warning.
     status = None
     try:
         member = getattr(mass_property, "Status")
@@ -157,8 +146,8 @@ def collect_mass_properties(model, density_kg_m3=None):
     if area_m2 is not None:
         result["surface_area_mm2"] = _round(float(area_m2) * (_MM_PER_M**2), 6)
 
-    # 由质量/体积反算密度，作为"实际参与计算的密度"的独立校验：
-    # 若它与传入的 density_kg_m3 明显不符，说明密度设置没有生效。
+    # Infer density from mass/volume as an independent check of the density actually used;
+    # a substantial mismatch with density_kg_m3 means the density setting did not take effect.
     implied_density = None
     if mass_kg not in (None, 0) and volume_m3 not in (None, 0):
         implied_density = _round(float(mass_kg) / float(volume_m3), 6)
@@ -167,16 +156,16 @@ def collect_mass_properties(model, density_kg_m3=None):
     if density_kg_m3 is not None and implied_density is not None:
         if abs(implied_density - float(density_kg_m3)) > max(1.0, float(density_kg_m3) * 0.01):
             result["errors"].append(
-                f"密度设置可能未生效：请求 {density_kg_m3} kg/m³，"
-                f"但质量/体积反算出 {implied_density} kg/m³。"
+                f"The density may not have been applied. Requested {density_kg_m3} kg/m³,"
+                f" but mass divided by volume gives {implied_density} kg/m³."
             )
 
-    # CenterOfMass 在 makepy 强类型代理下是方法，在动态代理下是属性；
-    # get_com_member 已经封装了这个差异，不要直接属性访问。
+    # CenterOfMass is a method in makepy strongly typed proxies and a property in dynamic proxies;
+    # get_com_member already handles the difference; do not access the property directly.
     try:
         center = list(get_com_member(mass_property, "CenterOfMass") or [])
     except Exception as exc:
-        result["errors"].append(f"CenterOfMass 读取失败: {exc}")
+        result["errors"].append(f"Cannot read CenterOfMass. {exc}")
         center = []
     if len(center) >= 3:
         result["center_of_mass_mm"] = [_round(value * _MM_PER_M, 6) for value in center[:3]]
@@ -184,10 +173,10 @@ def collect_mass_properties(model, density_kg_m3=None):
     try:
         inertia = list(get_com_member(mass_property, "GetMomentOfInertia", 0) or [])
     except Exception as exc:
-        result["errors"].append(f"GetMomentOfInertia 读取失败: {exc}")
+        result["errors"].append(f"Cannot read GetMomentOfInertia. {exc}")
         inertia = []
     if len(inertia) >= 9:
-        # 返回 3x3 对称张量；SI 单位 kg*m^2 转 kg*mm^2。
+        # Return a symmetric 3x3 tensor; convert kg*m^2 to kg*mm^2.
         result["moment_of_inertia_kg_mm2"] = [
             [_round(inertia[row * 3 + column] * (_MM_PER_M**2), 6) for column in range(3)]
             for row in range(3)
@@ -211,7 +200,7 @@ def _bounding_box_result(box=None, error=None):
 
     values = list(box or [])
     if len(values) < 6:
-        result["errors"].append("包围盒未返回 6 个坐标值")
+        result["errors"].append("Bounding box did not return 6 coordinates")
         return result
 
     scaled = [float(value) * _MM_PER_M for value in values[:6]]
@@ -225,47 +214,26 @@ def _bounding_box_result(box=None, error=None):
 
 
 def collect_bounding_box(model):
-    """
-    读取零件或装配体在模型坐标系中的近似包围盒。
-
-    参数:
-        model: IModelDoc2 对象（零件或装配体）。
-
-    返回:
-        dict，包含 min_corner_mm / max_corner_mm / size_mm / diagonal_mm 和 errors。
-
-    说明:
-        零件使用 ``GetPartBox(True)``，装配体使用 ``GetBox(0)``。
-        近似结果只用于估算，不能用于尺寸公差验收。
-    """
+    """Return an approximate model-space bounding box for a part or assembly."""
     try:
         box = model.GetPartBox(True)
     except Exception:
         try:
             box = model.GetBox(0)
         except Exception as exc:
-            return _bounding_box_result(error=f"包围盒读取失败: {exc}")
+            return _bounding_box_result(error=f"Cannot read bounding box. {exc}")
     return _bounding_box_result(box)
 
 
 def collect_exact_part_bounding_box(model):
-    """
-    回读当前零件配置中全部实体沿模型 X/Y/Z 方向的几何极值。
-
-    参数:
-        model: IModelDoc2 对象（零件）。
-
-    返回:
-        dict，包含毫米坐标、轴向尺寸、对角线和 errors。
-        无实体或任一极值读取失败时尺寸为空，不返回部分结果。
-    """
+    """Compute the active part configuration envelope from extreme points along each axis."""
     try:
         if get_com_member(model, "GetType") != 1:
-            return _bounding_box_result(error="精确外形回读仅支持零件")
-        # 0 = swSolidBody；False 表示包含隐藏实体，显示状态不影响尺寸。
+            return _bounding_box_result(error="Exact envelope measurement requires a part")
+
         bodies = get_com_member(model, "GetBodies2", 0, False)
         if not bodies:
-            return _bounding_box_result(error="精确外形回读未找到实体")
+            return _bounding_box_result(error="No solids for exact envelope measurement")
         bounds = []
         for sign, reduce_extreme in ((-1, min), (1, max)):
             for axis in range(3):
@@ -276,35 +244,31 @@ def collect_exact_part_bounding_box(model):
                         body, "GetExtremePoint", *direction, 0.0, 0.0, 0.0,
                     )
                     if not ok or len(point) != 3 or not math.isfinite(point[axis]):
-                        raise ValueError(f"GetExtremePoint 未返回有效的 {'XYZ'[axis]} 轴极值")
+                        raise ValueError(f"GetExtremePoint did not return valid {'XYZ'[axis]} axis extrema")
                     coordinates.append(point[axis])
                 bounds.append(reduce_extreme(coordinates))
         if any(low > high for low, high in zip(bounds[:3], bounds[3:])):
-            raise ValueError("实体极值范围反向")
+            raise ValueError("Body extrema are reversed")
         return _bounding_box_result(bounds)
     except Exception as exc:
-        return _bounding_box_result(error=f"精确外形回读失败: {exc}")
+        return _bounding_box_result(error=f"Cannot read exact envelope. {exc}")
 
 
 def inspect_interference(asm_model, treat_subassemblies_as_components=False,
                          treat_coincidence_as_interference=False, include_volume=True):
     """
-    对装配体运行干涉检查。
+    Run assembly interference detection.
 
-    参数:
-        asm_model: IAssemblyDoc 对象。
-        treat_subassemblies_as_components: 是否把子装配体当作单一零件比较。
-        treat_coincidence_as_interference: 是否把重合面视为干涉。真实工程中
-            螺栓贴合面、贴合板件通常重合，此选项默认关闭可避免大量伪干涉。
-        include_volume: 是否读取每个干涉体的体积（用于判断严重程度）。
+    Args:
+        asm_model: IAssemblyDoc.
+        treat_subassemblies_as_components: Compare subassemblies as single components.
+        treat_coincidence_as_interference: Count coincident faces as interference. Default False avoids false positives at bolt contacts and mating plates.
+        include_volume: Read each interference volume to assess severity.
 
-    返回:
-        dict，包含 interference_count、items、severity 与 manual_review_required。
+    Returns:
+        dict with interference_count, items, severity, and manual_review_required.
 
-    说明:
-        干涉检查是"必须人工复核"的证据：结果为零不代表设计正确（可能是配合留隙
-        过大或组件被压缩未参与计算），结果非零也不必然意味着错误（过盈配合、
-        焊接件、注塑件干涉是设计意图）。因此始终设置 manual_review_required。
+    Always require manual review. Zero interference does not prove a correct design: clearances may be excessive or suppressed components excluded. Nonzero interference may be intentional for press fits, weldments, or injection-molded components.
     """
     result = {
         "status": "blocked",
@@ -323,11 +287,11 @@ def inspect_interference(asm_model, treat_subassemblies_as_components=False,
         asm_model.ClearSelection2(True)
         interference = get_com_member(asm_model, "InterferenceDetectionManager")
     except Exception as exc:
-        result["errors"].append(f"无法获取干涉检查对象: {exc}")
+        result["errors"].append(f"Cannot obtain interference manager. {exc}")
         return result
 
     if interference is None:
-        result["errors"].append("InterferenceDetectionManager 返回空对象；请确认活动文档是装配体。")
+        result["errors"].append("InterferenceDetectionManager returned no object. Activate an assembly.")
         return result
 
     try:
@@ -339,19 +303,19 @@ def inspect_interference(asm_model, treat_subassemblies_as_components=False,
         result["options"].update(ignore_hidden_bodies=False,
                                  show_ignored_interferences=True,
                                  include_multibody_part_interferences=False)
-        # GetInterferences 执行计算；Done 只在读取结果后释放管理器。
+        # GetInterferences computes results; call Done only after readback to release the manager.
         raw_items = get_com_member(interference, "GetInterferences")
         detected = list(raw_items) if raw_items is not None else []
         count = int(get_com_member(interference, "GetInterferenceCount"))
         if count < 0 or count != len(detected):
-            raise RuntimeError(f"干涉数量与数组不一致: {count} != {len(detected)}")
+            raise RuntimeError(f"Interference count differs from array size. {count} != {len(detected)}")
         items = []
         for index, item in enumerate(detected):
             entry = {"index": index, "name": None}
             if include_volume:
                 volume_m3 = float(get_com_member(item, "Volume"))
                 if not math.isfinite(volume_m3) or volume_m3 < 0:
-                    raise RuntimeError(f"无效干涉体积: {volume_m3}")
+                    raise RuntimeError(f"Invalid interference volume {volume_m3}")
                 entry["volume_mm3"] = _round(volume_m3 * (_MM_PER_M**3), 6)
             components = get_com_member(item, "Components")
             entry["components"] = [
@@ -361,13 +325,13 @@ def inspect_interference(asm_model, treat_subassemblies_as_components=False,
             ]
             items.append(entry)
     except Exception as exc:
-        result["errors"].append(f"配置、计算或读取干涉失败: {exc}")
+        result["errors"].append(f"Interference setup, calculation or read failed. {exc}")
         return result
     finally:
         try:
             interference.Done()
         except Exception as exc:
-            result["errors"].append(f"结束干涉检查失败: {exc}")
+            result["errors"].append(f"Cannot finish interference check. {exc}")
 
     if result["errors"]:
         return result
@@ -391,35 +355,31 @@ def inspect_interference(asm_model, treat_subassemblies_as_components=False,
 
 def check_tolerance_fit(shaft_mm, hole_mm, nominal_mm=None, fit="clearance"):
     """
-    计算基本尺寸的配合间隙并给出 IT 公差等级参考。
+    Calculate nominal fit clearance and provide an IT tolerance-grade reference.
 
-    参数:
-        shaft_mm: 轴（外尺寸）实测或标称直径，mm。
-        hole_mm: 孔（内尺寸）实测或标称直径，mm。
-        nominal_mm: 标称尺寸，默认取孔尺寸。
-        fit: "clearance"（间隙配合）| "transition"（过渡）| "interference"（过盈）。
+    Args:
+        shaft_mm: Measured or nominal external shaft diameter, mm.
+        hole_mm: Measured or nominal internal hole diameter, mm.
+        nominal_mm: Nominal dimension; defaults to hole size.
+        fit: "clearance", "transition", or "interference".
 
-    返回:
-        dict，包含 clearance_mm 与判定结论。
+    Returns:
+        dict including clearance_mm and assessment.
 
-    说明:
-        这是**辅助判断**，不替代公差表：真实设计必须按 GB/T 1800 或 ISO 286
-        查表确定上下偏差，并按功能要求选择配合代号（如 H7/g6）。
-        SolidWorks 模型中的名义尺寸不含公差，因此本函数只能检查"名义间隙"，
-        不能替代公差链计算。
+    This is supporting information, not a tolerance-table replacement. Determine limit deviations using ISO 286 and choose a functional fit designation such as H7/g6. Nominal SOLIDWORKS dimensions exclude tolerances; this checks only nominal clearance, not a tolerance stack.
     """
     nominal = float(nominal_mm if nominal_mm is not None else hole_mm)
     clearance = float(hole_mm) - float(shaft_mm)
 
     if fit == "clearance":
         expected = clearance > 0
-        verdict = "间隙配合" if expected else "不是间隙配合：孔不大于轴"
+        verdict = "Clearance fit" if expected else "No clearance fit: Hole does not exceed shaft diameter"
     elif fit == "interference":
         expected = clearance < 0
-        verdict = "过盈配合" if expected else "不是过盈配合：孔不小于轴"
+        verdict = "Interference fit" if expected else "No interference fit: Hole is at least as large as shaft"
     else:
         expected = True
-        verdict = "过渡配合"
+        verdict = "Transition fit"
 
     return {
         "nominal_mm": _round(nominal, 6),
@@ -429,5 +389,5 @@ def check_tolerance_fit(shaft_mm, hole_mm, nominal_mm=None, fit="clearance"):
         "fit_requested": fit,
         "fit_satisfied": bool(expected),
         "verdict": verdict,
-        "caveat": "名义尺寸不含公差，真实配合必须按 GB/T 1800 或 ISO 286 查表并做公差链计算。",
+        "caveat": "Nominal dimensions exclude tolerances. For actual fit use ISO 286 tables and a tolerance stack calculation.",
     }

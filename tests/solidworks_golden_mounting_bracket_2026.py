@@ -1,6 +1,6 @@
-"""@brief P0-1 真机验收；显式运行，普通 pytest 不启动 CAD，无替代后端。
+"""Native mounting bracket acceptance runs are explicit and use SOLIDWORKS only.
 
-@details 每轮独占新目录、新 SolidWorks 2026 进程；未知证据与人工复核均阻止完成。
+Each run needs a fresh directory and an exclusive SOLIDWORKS 2026 process. Pending review blocks completion.
 """
 from __future__ import annotations
 
@@ -23,15 +23,13 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 from evals.runner import load_golden_workflows
 from scripts.core.execution import execute_with_core
-from apps.desktop.cad_workbench.artifact_ledger import write_artifact_ledger, sha256_file
-from apps.desktop.cad_workbench.queue_worker import _snapshot_cad_artifacts
+from evals.evidence import write_artifact_ledger, sha256_file
+from evals.evidence import capture_artifact_baseline
 from golden_workflow_support import (CASE_REGISTRY, evidence_paths, safe_output_path, load_runtime_config,
-                                     diagnose_runtime, resolve_material_database, process_created_at, validate_core_trace, valid_process_identity)
+                                     check_native_installation, diagnose_runtime, resolve_material_database, process_created_at, validate_core_trace, valid_process_identity)
 
 
-def capture_artifact_baseline(output):
-    """@brief 在生成任何证据前记录本轮专用目录，包括 JSON/trace 等辅助文件。"""
-    return _snapshot_cad_artifacts([Path(output)], extensions=None)
+
 
 VIEWS = ("isometric", "front", "top", "right")
 MANUAL_REVIEW_BLOCK = "EXPECTED_MANUAL_REVIEW_REQUIRED"
@@ -41,37 +39,37 @@ REVIEW_CHECKS = ("rebuild_succeeded", "model_available", "previews_created", "pr
 
 
 def write_json(path, payload):
-    """@brief 写入本轮目录内的 JSON 证据。"""
+    """Write JSON evidence in the current run directory."""
     Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def load_case():
-    """@brief 复用 deterministic runner 的定义加载器，不执行其 mock 场景。"""
+    """Load the fixed workflow definitions without running synthetic scenarios."""
     workflows = load_golden_workflows()["workflows"]
     workflow = next(item for item in workflows if item["id"] == "mounting_bracket")
     spec = workflow["real_acceptance_2026"]
     if spec["size_mm"] != [120, 80, 10] or spec["hole_diameter_mm"] != 7:
-        raise ValueError("P0-1 定义与指定验收尺寸不一致")
+        raise ValueError("Bracket dimensions differ from the acceptance specification")
     if sorted(spec["hole_centers_mm"]) != [[-48, -28], [-48, 28], [48, -28], [48, 28]] or spec["material"] != "6061-T6":
-        raise ValueError("P0-1 孔位或材料定义不一致")
+        raise ValueError("Bracket hole locations or material differ from the specification")
     return workflow, spec
 
 
 def expected_volume(spec):
-    """@brief 按板体积减去四个圆柱孔计算解析体积，单位 mm³。"""
+    """Subtract four cylindrical holes from the plate volume in cubic millimeters."""
     x, y, z = spec["size_mm"]
     return x * y * z - len(spec["hole_centers_mm"]) * math.pi * (spec["hole_diameter_mm"] / 2) ** 2 * z
 
 
 def close_enough(actual, expected, tolerance):
-    """@brief 缺失、非有限或超差数据不能通过。"""
+    """Reject missing, nonfinite or out-of-tolerance values."""
     return isinstance(actual, (int, float)) and math.isfinite(actual) and abs(actual - expected) <= tolerance
 
 
 def step_boundary_groups(snapshot):
-    """@brief 按同轴圆柱面面积与圆弧真实长度归并 STEP 接缝；不改写原始测量。
+    """Group coaxial STEP faces and arcs while retaining the original measurements.
 
-    @details SW 的 STEP 导入可把一个圆柱壁/圆边拆成两半；必须证明合计完整圆周。
+    STEP imports may split cylinders and edges. Require a complete circumference.
     """
     groups = {}
     for face in snapshot["geometry"].get("cylindrical_faces", []):
@@ -93,14 +91,14 @@ def step_boundary_groups(snapshot):
 
 
 def validate_snapshot(snapshot, spec, native=True):
-    """@brief 独立核对 B-Rep、解析质量与原生特征证据；不依赖创建 API success。"""
+    """Compare B-rep geometry, calculated mass properties and native feature evidence."""
     tol = spec["length_tolerance_mm"]
     checks = {"single_solid": snapshot["body_count"] == 1,
               "measurements_error_free": not snapshot["geometry"].get("errors") and not snapshot["mass"].get("errors"),
               "volume": close_enough(snapshot["mass"].get("volume_mm3"), expected_volume(spec), spec["volume_tolerance_mm3"])}
     envelope = snapshot["geometry"].get("envelope_mm") or {}
     checks["dimensions"] = all(close_enough(envelope.get(k), v, tol) for k, v in zip(("length", "width", "height"), spec["size_mm"]))
-    # 六个实际平面的法向坐标证明板体边界；GetPartBox 只是额外交叉检查。
+    # Use six measured face planes for the boundaries and GetPartBox as a cross-check.
     targets = [(0, -60), (0, 60), (1, -40), (1, 40), (2, 0), (2, 10)]
     planes = snapshot["planes"]
     checks["brep_plate_boundaries"] = len(planes) == 6 and all(
@@ -121,7 +119,7 @@ def validate_snapshot(snapshot, spec, native=True):
         checks[f"hole_{i + 1}_diameter_position_axis_depth"] = len(candidates) == 1
         if len(candidates) == 1:
             matched.add(candidates[0][0])
-        # 同一孔的两个圆边须分别邻接 z=0 和 z=10 板面，排除盲孔、内部空腔。
+        # Require circular hole boundaries on both plate faces at z=0 and z=10.
         edges = [e for e in circular_edges if close_enough(e[0], x, tol)
                  and close_enough(e[1], y, tol) and close_enough(e[3], 3.5, tol)]
         checks[f"hole_{i + 1}_through_boundaries"] = len(edges) == 2 and all(
@@ -143,7 +141,7 @@ def validate_snapshot(snapshot, spec, native=True):
 
 
 def workflow_checks(report, spec):
-    """@brief 从实际测量重新判定执行事实，不把缓存 PASS 或 BLOCKED 字样当作通过。"""
+    """Determine status from original measurements independently of cached outcomes."""
     connection, cleanup = report.get("connection", {}), report.get("cleanup", {})
     pid = connection.get("process_id")
     checks = {"no_execution_error": not report.get("error"),
@@ -153,7 +151,7 @@ def workflow_checks(report, spec):
                       for k in ("windows", "python_64_bit", "pythoncom", "win32com", "comtypes")),
               "real_2026_owned_instance": report.get("backend") == "real-solidworks-2026" and report.get("mock") is False
               and report.get("version", {}).get("year") == 2026 and connection.get("actual_version") == 2026
-              and connection.get("requested_version") == 2026 and connection.get("started_by_cad_studio") is True
+              and connection.get("requested_version") == 2026 and connection.get("started_by_automation") is True
               and valid_process_identity(pid, report.get("process_created_at")) and report.get("processes_before") == {},
               "safe_cleanup": cleanup.get("status") == "pass" and cleanup.get("owned_pid") == pid
               and cleanup.get("remaining_documents") == 0 and cleanup.get("exit_requested") is True
@@ -183,20 +181,20 @@ def workflow_checks(report, spec):
 
 
 def adapt_terminal(report, output, spec):
-    """@brief 仅适配已完成的 CAD 流程终态；Core 没有调度实际建模步骤。
+    """Pass only the final CAD result to the execution core.
 
-    @details 保留原始 Review；只把规则状态与人工标记翻译为 Verification 的正式输入。
+    Keep the original review and map its rule status and manual flag to verification inputs.
     """
     checks = workflow_checks(report, spec)
     evaluation = report.get("review", {}).get("evaluation", {})
     succeeded = all(value for name, value in checks.items() if name != "review_rules")
     raw = {"success": succeeded, "status": "ok" if succeeded else "blocked" if "BLOCKED:" in report.get("error", "") else "failed",
            "manual_review_required": evaluation.get("manual_review_required", True),
-           "message": "真实 CAD 流程结束后的终态适配"}
+           "message": "Terminal result from the completed CAD workflow"}
     if raw["status"] == "blocked":
-        # Core 会将 success=False 归为明确工具失败；前置未执行只传 BLOCKED，不伪称成功或失败。
+        # A blocked prerequisite has no tool result. Setting success=False would report a tool failure.
         raw.pop("success")
-    # evaluation.issues 是通用审查说明，而非 Verification 的带 status 检查；原文留在 report。
+    # Keep evaluation.issues in the report because they have no verification status.
     reviewer = {"status": evaluation.get("status"), "manual_review_required": evaluation.get("manual_review_required", True),
                 "reason": evaluation.get("manual_review_reason"),
                 "evidence": [{"path": report.get("review_path"), "scope": "original_review"}]}
@@ -215,7 +213,7 @@ def adapt_terminal(report, output, spec):
 
 
 def acceptance_result(report, spec, expected_terminal, integrity):
-    """@brief 测试验收与业务终态独立；只有明确、唯一的预期人工阻塞可以通过。"""
+    """Separate test acceptance from task completion and allow only an expected review block."""
     checks = workflow_checks(report, spec)
     core = report.get("execution_core", {})
     verification = core.get("verification") or {}
@@ -241,12 +239,12 @@ def acceptance_result(report, spec, expected_terminal, integrity):
 
 
 def required_evidence(run_id):
-    """@brief 固定必需交付物集合，不能按当前碰巧存在的文件减少验收要求。"""
+    """Keep the required delivery set independent of the files currently present."""
     return evidence_paths("mounting_bracket", run_id)
 
 
 def inspect_evidence(output, report):
-    """@brief 回读文件、哈希和 Ledger，校验覆盖集合、来源及报告关联；未知即失败。"""
+    """Verify file coverage, origin and links across the report, file hashes and ledger."""
     errors = []
     try:
         safe_output_path(output, output)
@@ -301,7 +299,7 @@ def inspect_evidence(output, report):
             ledger_paths.add(key)
         if ledger_paths != set(entries) - {ledger_key}:
             raise ValueError("LEDGER_COVERAGE_INCOMPLETE")
-        # 追踪文件来自真实 Core 适配，须有验证及准确终态，不能把工具失败冒充人工阻塞。
+        # Check the core trace for verification and the correct terminal state.
         events = [json.loads(line) for line in (output / "trace" / "events" / f"{trace_run_id}.jsonl").read_text(encoding="utf-8").splitlines()]
         validate_core_trace(events, report, trace_run_id)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
@@ -310,7 +308,7 @@ def inspect_evidence(output, report):
 
 
 def write_evidence_bundle(output, report):
-    """@brief 封存本轮报告、Ledger 与清单；排除 Ledger/清单自引用。"""
+    """Seal the run report, ledger and manifest without circular references."""
     for path in output.rglob("*"):
         safe_output_path(output, path)
     safe_output_path(output, output / "report.json")
@@ -331,7 +329,7 @@ def write_evidence_bundle(output, report):
 
 
 def snapshot_model(model, boss_name=None):
-    """@brief 调用既有测量/草图/特征接口，补采边界拓扑与材料库回读。"""
+    """Combine measurements, sketches and features with topology and material evidence."""
     import pythoncom
     from win32com.client import VARIANT
     from scripts.sw_connect import get_com_member as member
@@ -371,7 +369,7 @@ def snapshot_model(model, boss_name=None):
         result.update(features=collect_model_summary(model), sketch_quality=inspect_model_sketches(model),
                       material={"name": name, "database": database.value},
                       thickness_mm=float(member(member(model, "Parameter", "D1@" + boss_name), "SystemValue")) * 1000)
-        # 官方规定 Instant3D 的 ICE 必须通过 GetTypeName 回读底层特征类型。
+        # Read the underlying type of an Instant3D ICE feature with GetTypeName.
         feature = member(model, "FirstFeature")
         by_name = {item["name"]: item for item in result["features"]["features"]}
         while feature is not None:
@@ -383,7 +381,7 @@ def snapshot_model(model, boss_name=None):
 
 
 def run_cad(output, report, spec):
-    """@brief 仅在进程状态可证明为空时启动真机；清理只依据实际文档所有权。"""
+    """Start only when no SOLIDWORKS process exists and clean up only owned documents."""
     import pythoncom
     from scripts.sw_connect import (connect_solidworks, get_com_member as member, get_sw_version, find_template,
                                     new_document, save_document, open_document, close_owned_solidworks)
@@ -395,7 +393,7 @@ def run_cad(output, report, spec):
     prior = solidworks_processes()
     report["processes_before"] = prior
     if prior is None or prior:
-        raise RuntimeError("BLOCKED: SolidWorks 进程状态不为空或不可知；保留已有进程及文档")
+        raise RuntimeError("BLOCKED: Existing or unknown SOLIDWORKS process state. Preserve existing documents.")
     sw, model, pid, owned = None, None, None, False
     owned_titles = set()
     runtime = report["runtime_config"]
@@ -405,13 +403,13 @@ def run_cad(output, report, spec):
                                                wait_seconds=runtime["connect_timeout_seconds"], return_metadata=True)
         report.update(connection=connection, version=get_sw_version(sw))
         pid = int(member(sw, "GetProcessID"))
-        owned = connection["started_by_cad_studio"] is True and pid not in prior
+        owned = connection["started_by_automation"] is True and pid not in prior
         report["process_created_at"] = process_created_at(pid)
         if not owned or report["version"]["year"] != 2026 or list(member(sw, "GetDocuments") or []):
-            raise RuntimeError("BLOCKED: 无法证明新建空白 SolidWorks 2026 实例的所有权")
+            raise RuntimeError("BLOCKED: Cannot confirm ownership of an empty SOLIDWORKS 2026 session")
         template = runtime["part_template"] or find_template(sw, "part")
         if not template or not Path(template).is_file():
-            raise RuntimeError("BLOCKED: 未找到可用零件模板")
+            raise RuntimeError("BLOCKED: No usable part template found")
         report["resolved_part_template"] = {"path": str(template), "sha256": sha256_file(Path(template))}
         model = new_document(sw, "part", template_path=str(template))
         owned_titles.add(str(member(model, "GetTitle")))
@@ -420,55 +418,55 @@ def run_cad(output, report, spec):
             report["base_constraints"] = fully_define_sketch(model)
         boss = extrude_boss(model, ref, .010, direction=False)
         if boss is None:
-            raise RuntimeError("母体拉伸失败")
+            raise RuntimeError("Base extrusion failed")
         boss_name = str(member(boss, "Name"))
         with sketch(model, "Front Plane") as ref:
             for x, y in spec["hole_centers_mm"]:
                 if sketch_circle(model, x / 1000, y / 1000, spec["hole_diameter_mm"] / 2000) is None:
-                    raise RuntimeError("孔草图创建失败")
+                    raise RuntimeError("Hole sketch creation failed")
             report["hole_constraints"] = fully_define_sketch(model)
         if extrude_cut(model, ref, 0, direction=True) is None:
-            raise RuntimeError("贯穿孔切除失败")
-        # 使用已安装的原厂材料库，禁止把自定义字符串当作实际材料分配。
+            raise RuntimeError("Through hole cut failed")
+        # Apply the installed material database entry and confirm it by readback.
         database = resolve_material_database(runtime, report["doctor"]["installations"]["solidworks"]["executable"])
-        # 原厂库使用带 (SS) 后缀的精确条目名；不创建或篡改材料库。
+        # Use the exact entry including the (SS) suffix and leave the database unchanged.
         import xml.etree.ElementTree as ET
         entry_name = spec.get("material_library_entry", "6061-T6 (SS)")
         material = next((item for item in ET.parse(database).iter("material") if item.get("name") == entry_name), None)
         if material is None:
-            raise RuntimeError("BLOCKED: 原厂库未提供 6061-T6 (SS)")
+            raise RuntimeError("BLOCKED: The installed material database lacks 6061-T6 (SS)")
         report["material_library_entry"] = {"requested": spec["material"], "name": material.get("name"), "matid": material.get("matid")}
         member(model, "SetMaterialPropertyName2", "", str(database), material.get("name"))
         report["material_database_sha256"] = sha256_file(database)
         report["resolved_material_database"] = str(database)
         for stage in ("built", "reopened"):
             if not member(model, "ForceRebuild3", False):
-                raise RuntimeError(f"{stage} 重建失败")
+                raise RuntimeError(f"Rebuild failed at {stage}")
             evidence = snapshot_model(model, boss_name)
             evidence["validation"] = validate_snapshot(evidence, spec)
             report[stage] = evidence
             print(f"{stage}: {evidence['validation']['status']}; volume={evidence['mass']['volume_mm3']}", flush=True)
             write_json(output / f"{stage}.json", evidence)
             if evidence["validation"]["status"] != "pass":
-                raise RuntimeError(f"{stage} 几何验收失败: {evidence['validation']['failed_checks']}")
+                raise RuntimeError(f"Geometry check failed at {stage}: {evidence['validation']['failed_checks']}")
             if stage == "built":
                 native = output / "mounting_bracket.SLDPRT"
                 if native.exists() or not save_document(model, str(native)) or native.stat().st_size < 1024:
-                    raise RuntimeError("原生保存失败或路径已经存在")
+                    raise RuntimeError("Native save failed or the file already exists")
                 clear_sketch_selection_cache(model)
                 sw.CloseDoc(str(member(model, "GetTitle")))
                 if list(member(sw, "GetDocuments") or []):
-                    raise RuntimeError("关闭后仍有文档，未执行重开")
+                    raise RuntimeError("Documents remain open. Reopening was skipped.")
                 model = open_document(sw, str(native), silent=True, raise_on_error=True)
                 owned_titles.add(str(member(model, "GetTitle")))
         step = output / "mounting_bracket.step"
         if step.exists() or not export_to_step(model, str(step)) or step.stat().st_size < 1024:
-            raise RuntimeError("STEP 导出失败")
+            raise RuntimeError("STEP export failed")
         if not step.read_text(encoding="ascii", errors="replace").lstrip().startswith("ISO-10303-21;"):
-            raise RuntimeError("STEP 文件头无效")
+            raise RuntimeError("Invalid STEP header")
         report["review"], report["review_path"] = run_review(model, output / "review", basename="mounting_bracket",
                                                             views=VIEWS, expected_outputs=[str(native), str(step)])
-        # 在同一个真实 SolidWorks 内重新导入 STEP，检查实际交付几何。
+        # Reimport the STEP file in the same SOLIDWORKS session to inspect exported geometry.
         clear_sketch_selection_cache(model)
         sw.CloseDoc(str(member(model, "GetTitle")))
         model = open_document(sw, str(step), silent=True, raise_on_error=True)
@@ -478,7 +476,7 @@ def run_cad(output, report, spec):
         report["step_reopened"] = evidence
         write_json(output / "step_reopened.json", evidence)
         if evidence["validation"]["status"] != "pass":
-            raise RuntimeError(f"STEP 重开几何不符: {evidence['validation']['failed_checks']}")
+            raise RuntimeError(f"Reopened STEP geometry mismatch: {evidence['validation']['failed_checks']}")
     finally:
         cleanup = {"status": "failed", "owned_pid": pid, "errors": []}
         report["cleanup"] = cleanup
@@ -512,7 +510,7 @@ def run_cad(output, report, spec):
 
 
 def finalize_report(output, report, spec, expected_terminal):
-    """@brief 核验后封存双状态报告；证据写入异常只允许验收失败。"""
+    """Finalize task and acceptance statuses. Any evidence write failure fails acceptance."""
     report["ledger_path"] = str(output / "ledgers" / f"{output.name}.ledger.json")
     try:
         integrity = write_evidence_bundle(output, report)
@@ -525,7 +523,7 @@ def finalize_report(output, report, spec, expected_terminal):
         report.update(acceptance_status="failed", evidence_integrity={"status": "fail", "errors": [traceback.format_exc()]})
         if "acceptance" in report:
             report["acceptance"]["acceptance_status"] = "failed"
-        # report.json 若被链接替换，错误处理也不能覆盖外部文件。
+        # Even the error handler must reject links substituted for report.json.
         try:
             write_json(safe_output_path(output, output / "report.json"), report)
         except ValueError:
@@ -534,7 +532,7 @@ def finalize_report(output, report, spec, expected_terminal):
 
 
 def run_once(output, expected_terminal="completed", runtime_config=None):
-    """@brief 保存所有失败、日志、Execution Core、Artifact Ledger 与文件 SHA-256。"""
+    """Preserve failures, logs, the core trace, the artifact ledger and file hashes."""
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     artifact_baseline = capture_artifact_baseline(output)
@@ -550,17 +548,11 @@ def run_once(output, expected_terminal="completed", runtime_config=None):
             try:
                 report["runtime_config"] = load_runtime_config(runtime_config)
             except (OSError, ValueError, TypeError) as error:
-                raise RuntimeError(f"BLOCKED: 运行配置不可用: {error}") from error
+                raise RuntimeError(f"BLOCKED: Cannot load runtime configuration: {error}") from error
             report["runtime_diagnostics"] = diagnose_runtime(report["runtime_config"])
             if report["runtime_diagnostics"]["status"] != "pass":
-                raise RuntimeError("BLOCKED: 运行时诊断不通过")
-            for command, name in ((["scripts/sw_preflight.py"], "preflight"), (["scripts/cad_studio.py", "doctor"], "doctor")):
-                result = subprocess.run([sys.executable, "-X", "utf8", *command], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
-                (output / f"{name}.log").write_text(result.stdout + result.stderr, encoding="utf-8")
-                if result.returncode:
-                    raise RuntimeError(f"BLOCKED: {name} 失败: {result.returncode}")
-                if name == "doctor":
-                    report["doctor"] = json.loads(result.stdout)
+                raise RuntimeError("BLOCKED: Runtime diagnostics failed")
+            report["doctor"] = check_native_installation(ROOT, output)
             run_cad(output, report, spec)
         except Exception:
             report["error"] = traceback.format_exc()
@@ -578,7 +570,7 @@ def run_once(output, expected_terminal="completed", runtime_config=None):
 
 
 def summarize_runs(reports, spec, expected_terminal):
-    """@brief 套件结束时再次读取全部证据；预期 BLOCKED 模式强制五个独立真机实例。"""
+    """Reread evidence and require five independent instances in expected-block mode."""
     rows, workflow = [], []
     for report in reports:
         integrity = inspect_evidence(Path(report["output_dir"]), report)
@@ -618,15 +610,15 @@ def summarize_runs(reports, spec, expected_terminal):
 
 
 def main(argv=None):
-    """@brief 默认严格完成；显式 blocked 模式仅验收五轮正确人工阻塞，不放宽业务门禁。"""
+    """Require completion by default. Expected-block mode checks five manual review blocks."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--runs", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--expected-terminal", choices=("completed", "blocked"), default="completed")
-    parser.add_argument("--runtime-config", type=Path, help="仅配置模板/材料库和有界超时的 JSON 文件")
+    parser.add_argument("--runtime-config", type=Path, help="JSON configuration for templates, material database and bounded timeouts only.")
     args = parser.parse_args(argv)
     if args.expected_terminal == "blocked" and args.runs != 5:
-        parser.error("--expected-terminal blocked 必须结合 --runs 5")
+        parser.error("--expected-terminal blocked requires --runs 5")
     args.output.mkdir(parents=True, exist_ok=False)
     reports = [run_once(args.output / f"run-{i:02d}", args.expected_terminal, args.runtime_config) for i in range(1, args.runs + 1)]
     summary = summarize_runs(reports, load_case()[1], args.expected_terminal)

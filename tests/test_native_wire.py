@@ -1,4 +1,4 @@
-"""原生扫描输入的拒绝边界；不启动 CAD。"""
+"""Check Native wire regression."""
 import unittest
 from pydantic import ValidationError
 from scripts.sw_native_wire import BuildSpec, Sweep, Box, Target

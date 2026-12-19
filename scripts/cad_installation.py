@@ -1,8 +1,4 @@
-"""CAD Studio 本机 CAD 安装发现。
-
-该模块只读检查快捷方式、常见安装目录和 COM 注册，不启动或关闭 CAD。
-路径发现结果供 CLI、Skill 自检和桌面端复用；调用方负责脱敏后再上传诊断包。
-"""
+"""Local SOLIDWORKS installation discovery."""
 from __future__ import annotations
 
 import glob
@@ -15,19 +11,18 @@ from typing import Any, Callable, Iterable, Mapping
 PUBLIC_DESKTOP = Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "Desktop"
 SHORTCUTS = {
     "solidworks": PUBLIC_DESKTOP / "SOLIDWORKS 2024.lnk",
-    "autocad": PUBLIC_DESKTOP / "AutoCAD 2024 - 简体中文 (Simplified Chinese).lnk",
 }
 SHORTCUT_PATTERNS = {
     "solidworks": ("SOLIDWORKS*.lnk",),
-    "autocad": ("AutoCAD*.lnk",),
 }
 
 
 def resolve_shortcut_target(target: str | None, working_directory: str | None, executable_name: str) -> list[Path]:
-    """把 Windows 快捷方式的目标和工作目录转换成可验证的 exe 候选。
+    """Convert a Windows shortcut target and working directory into verifiable EXE candidates.
 
-    安装器快捷方式有时目标不是最终程序（例如 i386_SldWorks.exe），此时优先
-    从工作目录补出真正的 SLDWORKS.exe，避免把安装器误当作 CAD 主程序。
+    Installer shortcuts may target a launcher such as i386_SldWorks.exe rather
+    than the application. Prefer the real SLDWORKS.exe from the working directory
+    in that case, avoiding misidentification of the installer as CAD.
     """
     candidates: list[Path] = []
     target_path = Path(target) if target else None
@@ -53,7 +48,7 @@ def _unique_paths(paths: Iterable[Path]) -> list[Path]:
 
 
 def _shortcut_info(path: Path) -> tuple[str | None, str | None]:
-    """读取 .lnk；没有 pywin32 或非 Windows 时安静失败。"""
+    """Read a .lnk; fail quietly without pywin32 or outside Windows."""
     if not path.is_file() or os.name != "nt":
         return None, None
     try:
@@ -66,7 +61,7 @@ def _shortcut_info(path: Path) -> tuple[str | None, str | None]:
 
 
 def _shortcut_paths(product: str) -> list[Path]:
-    """@brief 枚举产品的全部公共桌面快捷方式，不把版本固定为 2024。"""
+    """@brief Enumerate all public desktop shortcuts for the product without pinning the release to 2024."""
     paths = [SHORTCUTS[product]]
     if PUBLIC_DESKTOP.is_dir():
         for pattern in SHORTCUT_PATTERNS[product]:
@@ -75,7 +70,7 @@ def _shortcut_paths(product: str) -> list[Path]:
 
 
 def _version_metadata(*values: object) -> tuple[str | None, str | None]:
-    """@brief 从显示名、路径或文件版本文本中提取年份与 Service Pack。"""
+    """@brief Extract year and Service Pack from display names, paths or file-version text."""
     text = " ".join(str(value or "") for value in values)
     version_match = re.search(r"(?<!\d)(20\d{2})(?!\d)", text)
     service_pack_match = re.search(r"\bSP\s*0?(\d+)(?:[._](\d+))?\b", text, re.IGNORECASE)
@@ -88,7 +83,7 @@ def _version_metadata(*values: object) -> tuple[str | None, str | None]:
 
 
 def _uninstall_registry_candidates(product: str) -> list[dict[str, Any]]:
-    """@brief 从 Windows 卸载注册表读取主 CAD 产品的真实安装目录。"""
+    """Read SOLIDWORKS installation directories from Windows uninstall records."""
     if os.name != "nt":
         return []
     try:
@@ -96,11 +91,9 @@ def _uninstall_registry_candidates(product: str) -> list[dict[str, Any]]:
     except ImportError:
         return []
 
-    executable_name = "SLDWORKS.exe" if product == "solidworks" else "acad.exe"
+    executable_name = "SLDWORKS.exe"
     product_pattern = (
         re.compile(r"^SOLIDWORKS\s+20\d{2}(?:\s+SP\s*[\d.]+)?$", re.IGNORECASE)
-        if product == "solidworks"
-        else re.compile(r"^AutoCAD\s+20\d{2}(?:\s+-.*)?$", re.IGNORECASE)
     )
     roots = (
         (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
@@ -161,9 +154,8 @@ def _registry_paths(product: str) -> list[Path]:
         return []
     roots = {
         "solidworks": [r"SOFTWARE\SolidWorks", r"SOFTWARE\WOW6432Node\SolidWorks"],
-        "autocad": [r"SOFTWARE\Autodesk\AutoCAD", r"SOFTWARE\WOW6432Node\Autodesk\AutoCAD"],
     }[product]
-    values = {"solidworks": {"InstallDir", "Location", "Path"}, "autocad": {"AcadLocation", "InstallDir", "Location", "Path"}}[product]
+    values = {"solidworks": {"InstallDir", "Location", "Path"}}[product]
     result: list[Path] = []
 
     def walk(key, depth: int) -> None:
@@ -173,7 +165,7 @@ def _registry_paths(product: str) -> list[Path]:
             except OSError:
                 continue
             path = Path(str(value))
-            result.append(path if path.suffix.lower() == ".exe" else path / ("SLDWORKS.exe" if product == "solidworks" else "acad.exe"))
+            result.append(path if path.suffix.lower() == ".exe" else path / ("SLDWORKS.exe"))
         if depth <= 0:
             return
         try:
@@ -203,12 +195,7 @@ def _registry_paths(product: str) -> list[Path]:
 
 
 def _candidate_drives() -> tuple[str, ...]:
-    """@brief 返回按优先顺序枚举的盘符（形如 ``D:``）。
-
-    @note 历史实现固定为 ``("D:", "E:")``，安装在 ``F:`` 及之后盘符、且注册表与快捷方式
-          都未能提供线索的部署会被漏检。此处改为"优先 D:/E:，再枚举本机其余盘符"，
-          在既有机器上候选顺序不变；非 Windows 或枚举失败时退回原固定列表。
-    """
+    """Return drive letters in search priority order."""
     preferred = ("D:", "E:")
     try:
         available = [str(item).rstrip("\\/") for item in os.listdrives() if str(item).strip()]
@@ -222,10 +209,9 @@ def _candidate_drives() -> tuple[str, ...]:
 
 
 def _common_candidates(product: str) -> list[Path]:
-    exe = "SLDWORKS.exe" if product == "solidworks" else "acad.exe"
+    exe = "SLDWORKS.exe"
     candidates = [
         Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "SOLIDWORKS Corp" / "SOLIDWORKS" / exe,
-        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Autodesk" / "AutoCAD 2024" / exe,
     ]
     for drive in _candidate_drives():
         root = PureWindowsPath(drive + "\\")
@@ -240,19 +226,15 @@ def _common_candidates(product: str) -> list[Path]:
                 f"{drive}/SOLIDWORKS Corp/SOLIDWORKS*/{exe}",
             ):
                 candidates.extend(Path(p) for p in glob.glob(pattern))
-        else:
-            candidates.extend([Path(root / "AutoCAD 2024" / exe), Path(root / "Autodesk" / "AutoCAD 2024" / exe)])
-            for pattern in (f"{drive}/AutoCAD*/{exe}", f"{drive}/Autodesk/AutoCAD*/{exe}"):
-                candidates.extend(Path(p) for p in glob.glob(pattern))
     return candidates
 
 
 def discover_installations(product: str, *, exists: Callable[[Path], bool] | None = None) -> list[dict[str, Any]]:
-    """@brief 发现产品的全部安装，并按版本从新到旧排序。"""
-    if product not in {"solidworks", "autocad"}:
-        raise ValueError(f"不支持的 CAD 产品: {product}")
+    """@brief Discover all installations and sort newest first."""
+    if product not in {"solidworks",}:
+        raise ValueError(f"Unsupported product: {product}")
     exists = exists or Path.is_file
-    exe_name = "SLDWORKS.exe" if product == "solidworks" else "acad.exe"
+    exe_name = "SLDWORKS.exe"
     candidates: list[dict[str, Any]] = []
     for shortcut in _shortcut_paths(product):
         target, workdir = _shortcut_info(shortcut)
@@ -325,7 +307,7 @@ def discover_installations(product: str, *, exists: Callable[[Path], bool] | Non
 
 
 def discover_installation(product: str, *, exists: Callable[[Path], bool] | None = None) -> dict:
-    """@brief 返回最新安装，保持旧调用方的单结果接口兼容。"""
+    """@brief Return the newest installation, preserving the legacy single-result interface."""
     installations = discover_installations(product, exists=exists)
     if installations:
         return installations[0]
@@ -338,7 +320,7 @@ def _com_registered(product: str) -> bool:
     try:
         import winreg
 
-        progid = "SldWorks.Application" if product == "solidworks" else "AutoCAD.Application"
+        progid = "SldWorks.Application"
         winreg.QueryValue(winreg.HKEY_CLASSES_ROOT, f"{progid}\\CLSID")
         return True
     except Exception:
@@ -346,4 +328,4 @@ def _com_registered(product: str) -> bool:
 
 
 def discover_all() -> Mapping[str, dict]:
-    return {product: discover_installation(product) for product in ("solidworks", "autocad")}
+    return {product: discover_installation(product) for product in ("solidworks",)}

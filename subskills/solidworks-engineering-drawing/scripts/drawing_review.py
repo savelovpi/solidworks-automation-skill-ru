@@ -1,4 +1,4 @@
-"""工程图制造交付审视器。"""
+"""Review SOLIDWORKS drawings against the requested manufacturing evidence."""
 from __future__ import annotations
 
 import copy
@@ -24,12 +24,12 @@ def _check(code: str, status: str, message: str, **extra: Any) -> dict[str, Any]
 
 
 def _normalise_token(value: Any) -> str:
-    """@brief 规范化用于精确比对的短文本，但不做子串匹配。"""
+    """Normalize short text for exact comparison."""
     return re.sub(r"\s+", "", str(value or "")).casefold()
 
 
 def _dimension_identity(dimension: Mapping[str, Any]) -> str:
-    """@brief 提取尺寸的稳定标识；D1 与 D10 必须保持不同。"""
+    """Extract a stable dimension identifier that distinguishes D1 from D10."""
     explicit = dimension.get("id") or dimension.get("dimension_id")
     if explicit:
         return str(explicit).strip()
@@ -37,7 +37,7 @@ def _dimension_identity(dimension: Mapping[str, Any]) -> str:
 
 
 def _dimension_view(dimension: Mapping[str, Any]) -> str:
-    """@brief 优先使用结构化视图名，兼容 SolidWorks 的 ID@View 名称。"""
+    """Prefer the structured view name and accept SOLIDWORKS ID@View identifiers."""
     explicit = str(dimension.get("semantic_view") or dimension.get("view") or "").strip()
     if explicit:
         return explicit.lstrip("*")
@@ -46,12 +46,12 @@ def _dimension_view(dimension: Mapping[str, Any]) -> str:
 
 
 def _dimension_text(dimension: Mapping[str, Any]) -> str:
-    """@brief 最终 PDF 回读文字优先于 COM 的空字符串。"""
+    """Prefer final PDF text when COM reports an empty value."""
     return str(dimension.get("rendered_text") or dimension.get("text") or "").strip()
 
 
 def _extract_numbers(value: Any) -> list[float]:
-    """@brief 从标注文字中提取有限数值，用于毫米值精确核验。"""
+    """Extract finite numbers from annotation text for millimeter checks."""
     result = []
     for token in re.findall(r"[-+]?\d+(?:\.\d+)?", str(value or "")):
         try:
@@ -64,7 +64,7 @@ def _extract_numbers(value: Any) -> list[float]:
 
 
 def _dimension_mismatches(requirement: Mapping[str, Any], dimension: Mapping[str, Any]) -> list[str]:
-    """@brief 返回单项尺寸证据与规格之间的全部语义差异。"""
+    """Return every semantic mismatch for a single dimension."""
     mismatches = []
     expected_view = _normalise_token(str(requirement.get("view") or "").lstrip("*"))
     actual_view = _normalise_token(_dimension_view(dimension))
@@ -111,7 +111,7 @@ def _dimension_mismatches(requirement: Mapping[str, Any], dimension: Mapping[str
 
 
 def _required_dimension_report(spec: Mapping[str, Any], structure: Mapping[str, Any] | None) -> dict[str, Any]:
-    """@brief 按 ID、视图、种类和值逐项核验必需尺寸，禁止模糊子串放行。"""
+    """Match each required dimension by exact identifier, view, kind and value."""
     requirements = list(spec.get("requiredDimensions") or [])
     dimensions = list((structure or {}).get("dimensions") or [])
     checks = []
@@ -151,21 +151,21 @@ def _required_dimension_report(spec: Mapping[str, Any], structure: Mapping[str, 
 
 
 def _hole_specification(specification: Any) -> dict[str, Any]:
-    """@brief 把孔规格解析为螺纹或孔径约束，并保留通孔语义。"""
+    """Parse a thread or diameter constraint and preserve through-hole requirements."""
     text = str(specification or "").strip()
     compact = _normalise_token(text).replace("×", "x")
     thread = re.search(r"m(\d+(?:\.\d+)?)(?:x(\d+(?:\.\d+)?))?", compact)
-    diameter = re.search(r"(?:[ø⌀]|dia(?:meter)?|直径|孔径)(\d+(?:\.\d+)?)", compact)
+    diameter = re.search(r"(?:[ø⌀]|dia(?:meter)?|\u76f4\u5f84|\u5b54\u5f84)(\d+(?:\.\d+)?)", compact)
     return {
         "raw": text,
         "thread": f"m{thread.group(1)}" + (f"x{thread.group(2)}" if thread and thread.group(2) else "") if thread else None,
         "diameter_mm": float(diameter.group(1)) if diameter else None,
-        "through_required": any(token in compact for token in ("通孔", "贯通", "thru", "through")),
+        "through_required": any(token in compact for token in ("\u901a\u5b54", "\u8d2f\u901a", "thru", "through")),
     }
 
 
 def _distance_mm(expected: list[Any], actual: list[Any]) -> float:
-    """@brief 比较规格声明的二维或三维孔位坐标。"""
+    """Compare requested two-dimensional or three-dimensional hole coordinates."""
     if len(expected) not in {2, 3} or len(actual) < len(expected):
         return float("inf")
     try:
@@ -175,13 +175,13 @@ def _distance_mm(expected: list[Any], actual: list[Any]) -> float:
 
 
 def _group_semantic_text(group: Mapping[str, Any]) -> str:
-    """@brief 只读取专用语义字段，避免整个 JSON 的无关数字造成命中。"""
+    """Read only the fields that describe a hole to avoid unrelated numeric matches."""
     fields = ("specification", "thread", "thread_specification", "callout", "hole_type")
     return " ".join(str(group.get(field) or "") for field in fields)
 
 
 def _hole_group_matches(parsed: Mapping[str, Any], group: Mapping[str, Any]) -> tuple[bool, list[str]]:
-    """@brief 核验单个孔组的规格证据，不允许 M8 被直径 8 或其他 M 规格替代。"""
+    """Check one group against the requested specification. A plain 8 mm bore cannot satisfy M8."""
     mismatches = []
     semantic = _normalise_token(_group_semantic_text(group)).replace("×", "x")
     if parsed.get("thread"):
@@ -202,13 +202,13 @@ def _hole_group_matches(parsed: Mapping[str, Any], group: Mapping[str, Any]) -> 
     if parsed.get("through_required"):
         through = group.get("through")
         state = _normalise_token(group.get("through_state") or group.get("end_condition"))
-        if through is not True and state not in {"through", "thru", "throughall", "通孔", "贯通"}:
+        if through is not True and state not in {"through", "thru", "throughall", "\u901a\u5b54", "\u8d2f\u901a"}:
             mismatches.append("through_state")
     return not mismatches, mismatches
 
 
 def _hole_report(spec: Mapping[str, Any], model_evidence: Mapping[str, Any] | None) -> dict[str, Any]:
-    """@brief 用规格、数量和逐孔位置一一匹配 B-Rep/特征证据。"""
+    """Match individual holes to B-Rep or feature evidence by specification, quantity and position."""
     requirements = list(spec.get("holeRequirements") or [])
     if not requirements:
         return {"required_count": 0, "missing": [], "checks": [], "status": "pass"}
@@ -261,7 +261,7 @@ def _hole_report(spec: Mapping[str, Any], model_evidence: Mapping[str, Any] | No
 
 
 def _bom_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -> dict[str, Any]:
-    """@brief 只接受真实 BOM 类型、非空数据行及请求的配置。"""
+    """Require a native BOM table, populated rows and the requested configuration."""
     bom_spec = dict(spec.get("bom") or {})
     required = bool(bom_spec.get("required")) or spec.get("documentType") == "assembly"
     if not required:
@@ -301,7 +301,7 @@ def _bom_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -> dict[s
 
 
 def _title_block_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -> dict[str, Any]:
-    """@brief 标题栏候选只证明模板存在，字段内容必须回读后才能通过。"""
+    """Verify actual title block values separately from the presence of a template."""
     title_spec = dict(spec.get("titleBlock") or {})
     if not title_spec.get("required"):
         return {"required": False, "status": "pass", "mismatches": []}
@@ -313,7 +313,7 @@ def _title_block_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -
     mismatches = []
     for key, expected in expected_fields.items():
         if key == "format":
-            if _normalise_token(expected) == "gb_t" and not title_block.get("gbt_candidate"):
+            if _normalise_token(expected) != _normalise_token(title_block.get("configured_standard")):
                 mismatches.append(key)
             continue
         if _normalise_token(actual_fields.get(key)) != _normalise_token(expected):
@@ -329,26 +329,26 @@ def _title_block_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -
 
 
 def _canonical_view_name(value: Any) -> str:
-    """@brief 统一 SolidWorks 标准视图英文名和常见中文名。"""
+    """Normalize English and localized SOLIDWORKS view names."""
     compact = re.sub(r"[^a-z0-9\u4e00-\u9fff]", "", str(value or "").casefold())
     aliases = {
-        "front": "front", "frontview": "front", "主视": "front", "前视": "front",
-        "top": "top", "topview": "top", "俯视": "top", "上视": "top",
-        "right": "right", "rightview": "right", "右视": "right",
-        "left": "left", "leftview": "left", "左视": "left",
-        "bottom": "bottom", "bottomview": "bottom", "仰视": "bottom",
-        "isometric": "isometric", "isometricview": "isometric", "轴测": "isometric", "等轴测": "isometric",
+        "front": "front", "frontview": "front", "\u4e3b\u89c6": "front", "\u524d\u89c6": "front",
+        "top": "top", "topview": "top", "\u4fef\u89c6": "top", "\u4e0a\u89c6": "top",
+        "right": "right", "rightview": "right", "\u53f3\u89c6": "right",
+        "left": "left", "leftview": "left", "\u5de6\u89c6": "left",
+        "bottom": "bottom", "bottomview": "bottom", "\u4ef0\u89c6": "bottom",
+        "isometric": "isometric", "isometricview": "isometric", "\u8f74\u6d4b": "isometric", "\u7b49\u8f74\u6d4b": "isometric",
     }
     return aliases.get(compact, compact)
 
 
 def _view_requirement_label(requirement: Mapping[str, Any], fallback: str) -> str:
-    """@brief 从剖视或局部视图规格中提取稳定标签。"""
+    """Extract a stable identifier from a section or detail view request."""
     return str(requirement.get("id") or requirement.get("name") or requirement.get("label") or fallback).strip()
 
 
 def _view_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -> dict[str, Any]:
-    """@brief 核验标准、轴测、剖视和局部视图均有对应结构证据。"""
+    """Check structural evidence for every standard, isometric, section and detail view."""
     requested = dict(spec.get("views") or {})
     actual = list(structure.get("views") or [])
     checks = []
@@ -408,7 +408,7 @@ def _view_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -> dict[
 
 
 def _annotation_evidence_text(record: Mapping[str, Any]) -> str:
-    """@brief 汇总专业标注的专用字段，不扫描无关结构数据。"""
+    """Combine relevant annotation fields without scanning unrelated drawing data."""
     parts = [
         record.get("label"),
         record.get("name"),
@@ -423,7 +423,7 @@ def _annotation_evidence_text(record: Mapping[str, Any]) -> str:
 
 
 def _professional_annotation_report(spec: Mapping[str, Any], structure: Mapping[str, Any]) -> dict[str, Any]:
-    """@brief 按视图、类型、数量和文字核验专业工程图标注。"""
+    """Check specialized annotations by view, type, count and text."""
     requested = dict(spec.get("professionalAnnotations") or {})
     if not requested:
         return {"required_count": 0, "missing": [], "checks": [], "status": "pass"}
@@ -476,7 +476,7 @@ def _professional_annotation_report(spec: Mapping[str, Any], structure: Mapping[
                                 valid = False
                     if valid:
                         matched.append(record)
-                # 不能把重复 ID 的多项实体截断为一次成功。
+                # Duplicate identifiers cannot establish a unique match.
                 if len(matched) != expected_count:
                     matched = []
             elif request_key == "holeCallouts" and "featureName" in requirement:
@@ -530,7 +530,7 @@ def _note_report(
     structure: Mapping[str, Any] | None,
     pdf_path: str | Path | None,
 ) -> dict[str, Any]:
-    """@brief 验证规格注释已在 COM 结构及最终 PDF 中真实出现。"""
+    """Verify requested notes in both the COM structure and final PDF."""
     required = [str(item) for item in spec.get("notes") or [] if str(item).strip()]
     base = {
         "required_count": len(required),
@@ -592,7 +592,7 @@ def _note_report(
 
 
 def _boxes_overlap(first: Mapping[str, float], second: Mapping[str, float]) -> bool:
-    """@brief 判断 PDF 点坐标文字框是否有可见面积重叠。"""
+    """Detect positive-area overlap between text bounds in PDF points."""
     return (
         min(float(first["right"]), float(second["right"])) > max(float(first["left"]), float(second["left"]))
         and min(float(first["bottom"]), float(second["bottom"])) > max(float(first["top"]), float(second["top"]))
@@ -625,7 +625,7 @@ def _match_dimension_pdf_spans(parts, spans, unavailable, page_size, sheet_size,
                 continue
             left, top, right, bottom = (float(value) for value in span["bboxPt"])
             if expected_text:
-                # 原生显示数据给出文字起点，PDF 文字框包含基线两侧的字形。
+                # Native display data gives the text origin. PDF glyphs extend above and below the baseline.
                 dx = max(left - expected_x, expected_x - right, 0)
                 dy = max(top - expected_y, expected_y - bottom, 0)
             else:
@@ -648,7 +648,7 @@ def inspect_pdf_dimension_rendering(
     *,
     match_tolerance_m: float = 0.012,
 ) -> dict[str, Any]:
-    """@brief 将 COM 尺寸位置与最终 PDF 的真实矢量文字框一一关联。"""
+    """Match COM dimension positions one-to-one with vector text bounds from the final PDF."""
     pdf = inspect_pdf_text_layout(pdf_path)
     dimensions = list(structure.get("dimensions") or [])
     sheet_size = structure.get("sheet_size") or {}
@@ -743,7 +743,7 @@ def inspect_pdf_dimension_rendering(
 
 
 def _review_pdf_text_overlaps(pdf, rendering):
-    """保留实际碰撞，以及同一原生标注相邻行的字体外框接触证据。"""
+    """Preserve actual collisions and record touching glyph bounds between lines of one annotation."""
     owners = {(match["page"], index): match["dimension_index"]
               for match in rendering.get("matched", []) for index in match.get("native_callout_span_indexes", [])}
     if not owners or not pdf.get("overlaps"):
@@ -754,7 +754,7 @@ def _review_pdf_text_overlaps(pdf, rendering):
     for entry in pdf["overlaps"]:
         first = entry["page"], entry.get("firstSpanIndex")
         second = entry["page"], entry.get("secondSpanIndex")
-        # 只有同一原生标注的不同文字行才允许 PDF 字体外框发生半点以内的接触。
+        # Allow up to half a point of contact only between different lines of one native annotation.
         if first in owners and owners[first] == owners.get(second) and entry.get("intersectionHeightPt", math.inf) <= 0.5:
             a, b = spans[first], spans[second]
             p, q = a.get("originPt") or [], b.get("originPt") or []
@@ -771,7 +771,7 @@ def _review_pdf_text_overlaps(pdf, rendering):
 
 
 def _with_rendered_dimension_boxes(structure: Mapping[str, Any], rendering: Mapping[str, Any]) -> dict[str, Any]:
-    """@brief 用已关联的最终 PDF 文字框替代 COM 估算尺寸框。"""
+    """Replace estimated dimension bounds with matched text bounds from the final PDF."""
     result = copy.deepcopy(dict(structure))
     dimensions = list(result.get("dimensions") or [])
     for match in rendering.get("matched") or []:
@@ -793,7 +793,7 @@ def _with_rendered_dimension_boxes(structure: Mapping[str, Any], rendering: Mapp
 
 
 def _with_rendered_note_boxes(structure: Mapping[str, Any], note_report: Mapping[str, Any]) -> dict[str, Any]:
-    """@brief 用最终 PDF 的注释文字框补齐 SolidWorks 未返回的注释范围。"""
+    """Fill missing SOLIDWORKS note bounds using matched text from the final PDF."""
     result = copy.deepcopy(dict(structure))
     notes = list(result.get("notes") or [])
     sheet_size = result.get("sheet_size") or {}
@@ -837,7 +837,7 @@ def review_drawing_artifacts(
     model_evidence: Mapping[str, Any] | None = None,
     derived_dimensions: list[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """@brief 结合规格、COM结构、PDF文字和预览证据审视工程图。"""
+    """Review the drawing against the specification, native structure, PDF text and previews."""
     validation = validate_drawing_spec(spec_source)
     if validation["status"] == "blocked":
         return {"status": "blocked", "stage": "spec", "checks": validation["issues"], "findings": validation["issues"], "manual_review_required": True, "error_code": "DRAWING_SPEC_BLOCKED"}
@@ -874,13 +874,13 @@ def review_drawing_artifacts(
     dimension_report = _required_dimension_report({**spec, "requiredDimensions": expected_dimensions}, reviewed_structure)
     hole_report = _hole_report(spec, model_evidence)
     professional_annotation_report = _professional_annotation_report(spec, reviewed_structure)
-    checks.append(_check("drawing-required-views", view_report["status"], f"必需视图 {view_report['required_count']} 项，缺失 {len(view_report['missing'])} 项", missing=view_report["missing"]))
-    checks.append(_check("drawing-required-dimensions", dimension_report["status"], f"必需尺寸 {dimension_report['required_count']} 项，缺失 {len(dimension_report['missing'])} 项", missing=dimension_report["missing"]))
-    checks.append(_check("drawing-hole-requirements", hole_report["status"], f"孔槽要求 {hole_report['required_count']} 项，缺失 {len(hole_report['missing'])} 项", missing=hole_report["missing"]))
+    checks.append(_check("drawing-required-views", view_report["status"], f"Required views: {view_report['required_count']}, missing: {len(view_report['missing'])}.", missing=view_report["missing"]))
+    checks.append(_check("drawing-required-dimensions", dimension_report["status"], f"Required dimensions: {dimension_report['required_count']}, missing: {len(dimension_report['missing'])}.", missing=dimension_report["missing"]))
+    checks.append(_check("drawing-hole-requirements", hole_report["status"], f"Hole requirements: {hole_report['required_count']}, missing: {len(hole_report['missing'])}.", missing=hole_report["missing"]))
     checks.append(_check(
         "drawing-professional-annotations",
         professional_annotation_report["status"],
-        f"专业标注 {professional_annotation_report['required_count']} 项，缺失 {len(professional_annotation_report['missing'])} 项",
+        f"Professional annotations: {professional_annotation_report['required_count']}, missing: {len(professional_annotation_report['missing'])}.",
         missing=professional_annotation_report["missing"],
     ))
     model_dimensions_requested = bool(spec.get("insertModelDimensions", True)) and not any(
@@ -892,17 +892,17 @@ def review_drawing_artifacts(
         findings.append({
             "code": "DRAWING_MODEL_DIMENSIONS_MISSING",
             "severity": "fail",
-            "message": "规格要求插入模型尺寸，但结构证据中没有读取到任何尺寸实体；请补充尺寸或显式设置 insertModelDimensions=false。",
+            "message": "The request calls for model dimensions, but none were found. Provide dimensions or set insertModelDimensions to false.",
         })
     checks.append(_check(
         "drawing-model-dimensions",
         model_dimension_status,
-        "已读取模型尺寸实体" if model_dimension_status == "pass" else "规格要求模型尺寸，但工程图没有尺寸实体",
+        "Read native model dimensions." if model_dimension_status == "pass" else "Model dimensions were requested but no dimensions were found.",
     ))
     checks.append(_check(
         "drawing-notes",
         note_report["status"],
-        f"必需注释 {note_report['required_count']} 项，COM 缺失 {len(note_report['missing_structure'])} 项，PDF 缺失 {len(note_report['missing_pdf'])} 项",
+        f"Required notes: {note_report['required_count']}, missing in COM: {len(note_report['missing_structure'])}, missing in the PDF: {len(note_report['missing_pdf'])}.",
         missing_structure=note_report["missing_structure"],
         missing_position=note_report["missing_position"],
         missing_pdf=note_report["missing_pdf"],
@@ -928,21 +928,21 @@ def review_drawing_artifacts(
     checks.append(_check(
         "drawing-bom",
         bom_report["status"],
-        f"BOM要求={bom_report['required']}，BOM表={len(bom_report.get('tables') or [])}，可验证={bom_report.get('usable_table_count', 0)}",
+        f"BOM required={bom_report['required']}, tables={len(bom_report.get('tables') or [])}, verified={bom_report.get('usable_table_count', 0)}",
         reason=bom_report.get("reason"),
     ))
     if bom_report["status"] != "pass":
         findings.append({
             "code": "DRAWING_BOM_TABLE_MISSING" if bom_report["status"] == "fail" else "DRAWING_BOM_CONTENT_UNVERIFIED",
             "severity": "fail" if bom_report["status"] == "fail" else "warning",
-            "message": "装配工程图未读取到 BOM 表结构" if bom_report["status"] == "fail" else "BOM 类型存在，但数据行或配置尚未完成结构化回读",
+            "message": "The assembly drawing has no native BOM." if bom_report["status"] == "fail" else "Found a BOM. Rows or configuration are unverified.",
         })
 
     title_block_report = _title_block_report(spec, structure)
     checks.append(_check(
         "drawing-title-block",
         title_block_report["status"],
-        "标题栏字段已结构化核验" if title_block_report["status"] == "pass" else "标题栏结构或字段证据不完整",
+        "Verified title block fields." if title_block_report["status"] == "pass" else "Title block evidence is incomplete.",
         mismatches=title_block_report.get("mismatches") or [],
         content_verified=title_block_report.get("content_verified"),
     ))
@@ -950,7 +950,7 @@ def review_drawing_artifacts(
         findings.append({
             "code": "DRAWING_TITLE_BLOCK_MISSING" if title_block_report["status"] == "fail" and "candidate" in title_block_report.get("mismatches", []) else "DRAWING_TITLE_BLOCK_CONTENT_UNVERIFIED",
             "severity": "fail" if title_block_report["status"] == "fail" else "warning",
-            "message": "标题栏结构证据缺失" if "candidate" in title_block_report.get("mismatches", []) else "标题栏候选存在，但字段内容未完成结构化核验",
+            "message": "No title block was found." if "candidate" in title_block_report.get("mismatches", []) else "Title block content has not been verified.",
             "mismatches": title_block_report.get("mismatches") or [],
         })
 
@@ -959,14 +959,14 @@ def review_drawing_artifacts(
         pdf_report = _review_pdf_text_overlaps(
             pdf_dimension_rendering.get("pdf") or inspect_pdf_text_layout(pdf_path), pdf_dimension_rendering,
         )
-        checks.append(_check("drawing-pdf-text-layout", "warning" if pdf_report.get("overlaps") or pdf_report.get("status") == "blocked" else "pass", pdf_report.get("message", "PDF文字边界已检查")))
+        checks.append(_check("drawing-pdf-text-layout", "warning" if pdf_report.get("overlaps") or pdf_report.get("status") == "blocked" else "pass", pdf_report.get("message", "Checked PDF text bounds.")))
         if pdf_report.get("overlaps"):
             findings.append({"code": "DRAWING_PDF_TEXT_OVERLAP_RISK", "severity": "fail", "overlaps": pdf_report["overlaps"]})
     rendering_status = "pass" if pdf_dimension_rendering.get("status") == "pass" else "warning"
     checks.append(_check(
         "drawing-pdf-rendered-dimension-boxes",
         rendering_status,
-        f"最终 PDF 尺寸文字框匹配 {len(pdf_dimension_rendering.get('matched') or [])}/{len(structure.get('dimensions') or [])}",
+        f"Matched PDF dimension boxes: {len(pdf_dimension_rendering.get('matched') or [])}/{len(structure.get('dimensions') or [])}",
         unmatched_dimension_indexes=pdf_dimension_rendering.get("unmatched_dimension_indexes") or [],
     ))
     if pdf_dimension_rendering.get("collisions"):
@@ -988,7 +988,7 @@ def review_drawing_artifacts(
     return {
         "status": status,
         "stage": "review",
-        "standard": spec.get("standard"),
+        "standard": spec.get("standard", "ESKD"),
         "projection": spec.get("projection"),
         "document_type": spec.get("documentType"),
         "checks": checks,

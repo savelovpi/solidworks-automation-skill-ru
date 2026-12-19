@@ -1,4 +1,4 @@
-"""孔创建失败的 MCP 诊断契约，不启动 CAD。"""
+"""Check Mcp hole diagnostics regression."""
 import json
 from pathlib import Path
 import sys

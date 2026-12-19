@@ -1,10 +1,12 @@
-"""@brief 真机 Golden 共用契约、运行环境配置与证据安全；不封装 COM 或模型操作。"""
+"""Shared workflow definitions, runtime configuration and evidence checks."""
 from __future__ import annotations
 import importlib.util
 import json
 import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 from datetime import datetime
 
 CASE_REGISTRY = {"mounting_bracket": {"module": "solidworks_golden_mounting_bracket_2026",
@@ -19,10 +21,10 @@ VIEWS = ("isometric", "front", "top", "right")
 
 
 def evidence_paths(case_id, run_id):
-    """@brief 从注册契约生成必需文件集合，拒绝未知用例及路径注入。"""
+    """Build the required artifact list for a registered case and a safe run ID."""
     basename = CASE_REGISTRY[case_id]["basename"]
     if not run_id or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for c in run_id):
-        raise ValueError("BLOCKED: run_id 必须只包含字母、数字、下划线和短横线")
+        raise ValueError("BLOCKED: run_id accepts only ASCII letters, digits, underscores and hyphens")
     extension = CASE_REGISTRY[case_id].get("native_extension", "SLDPRT")
     return {f"{basename}.{extension}", f"{basename}.step", "built.json", "reopened.json", "step_reopened.json",
             "runtime_config.json", "runtime_diagnostics.json", "preflight.log", "doctor.log", "run.log", "report.json",
@@ -31,7 +33,7 @@ def evidence_paths(case_id, run_id):
 
 
 def safe_output_path(root, path):
-    """@brief 在读写/哈希之前拒绝越界、符号链接和 Windows junction，保护非测试文件。"""
+    """Reject escaping paths, symbolic links, junctions and hard links before file I/O."""
     root, path = Path(root), Path(path)
     if not path.is_relative_to(root) or not path.resolve().is_relative_to(root.resolve()):
         raise ValueError("EVIDENCE_PATH_OUTSIDE_RUN")
@@ -48,7 +50,7 @@ def safe_output_path(root, path):
 
 
 def valid_process_identity(pid, created_at):
-    """@brief 实例身份必须含真实类型的 PID 和可解析、带时区的创建时间。"""
+    """Require a positive integer PID and a creation timestamp with a time zone."""
     try:
         return type(pid) is int and pid > 0 and datetime.fromisoformat(created_at).tzinfo is not None
     except (ValueError, TypeError):
@@ -56,7 +58,7 @@ def valid_process_identity(pid, created_at):
 
 
 def load_runtime_config(source=None, case_id="mounting_bracket"):
-    """@brief 只允许模板、材料库路径和有界超时；不能配置版本、容差或取消审查。"""
+    """Allow only templates, the material database path and bounded timeouts."""
     config = {"part_template": None, "material_database": None, "connect_timeout_seconds": 60, "cleanup_timeout_seconds": 30}
     if CASE_REGISTRY[case_id].get("native_extension") == "SLDASM":
         config["assembly_template"] = None
@@ -64,7 +66,7 @@ def load_runtime_config(source=None, case_id="mounting_bracket"):
         source = Path(source).resolve()
         value = json.loads(source.read_text(encoding="utf-8"))
         if not isinstance(value, dict) or set(value) - set(config):
-            raise ValueError("BLOCKED: runtime-config 含未知或禁止的字段")
+            raise ValueError("BLOCKED: The runtime configuration contains unknown or prohibited fields")
         config.update(value)
         for key in ("part_template", "material_database", *(["assembly_template"] if "assembly_template" in config else [])):
             if config[key] is not None:
@@ -72,16 +74,16 @@ def load_runtime_config(source=None, case_id="mounting_bracket"):
                 config[key] = str((source.parent / path).resolve() if not path.is_absolute() else path.resolve())
     for key, upper in (("connect_timeout_seconds", 120), ("cleanup_timeout_seconds", 60)):
         if type(config[key]) is not int or not 5 <= config[key] <= upper:
-            raise ValueError(f"BLOCKED: {key} 必须为 5..{upper} 的整数")
+            raise ValueError(f"BLOCKED: {key} must be an integer from 5 through {upper}")
     for key, extension in (("part_template", ".prtdot"), ("material_database", ".sldmat"),
                            *(([("assembly_template", ".asmdot")]) if "assembly_template" in config else [])):
         if config[key] is not None and (not Path(config[key]).is_file() or Path(config[key]).suffix.lower() != extension):
-            raise ValueError(f"BLOCKED: {key} 文件缺失或扩展名错误")
+            raise ValueError(f"BLOCKED: {key} is missing or has the wrong extension")
     return config
 
 
 def diagnose_runtime(config):
-    """@brief 无 CAD 副作用的最小依赖诊断；缺失时由调用者保留 BLOCKED 证据。"""
+    """Check local dependencies without starting CAD or installing packages."""
     checks = {"windows": os.name == "nt", "python_64_bit": struct.calcsize("P") == 8}
     for name in ("pythoncom", "win32com", "comtypes"):
         try:
@@ -92,8 +94,34 @@ def diagnose_runtime(config):
             "blocked_reasons": [key for key, passed in checks.items() if not passed]}
 
 
+def check_native_installation(root, output):
+    """Run the local prerequisite check and record the SOLIDWORKS installation."""
+    from scripts.cad_installation import discover_installations
+
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "scripts/sw_preflight.py", "--no-install"],
+        cwd=root, capture_output=True, text=True, encoding="utf-8",
+    )
+    safe_output_path(output, output / "preflight.log").write_text(
+        result.stdout + result.stderr, encoding="utf-8"
+    )
+    if result.returncode:
+        raise RuntimeError(f"BLOCKED: Prerequisite check failed with code {result.returncode}")
+    candidates = discover_installations("solidworks")
+    installation = next((item for item in candidates if str(item.get("version")) == "2026"), None)
+    if installation is None and len(candidates) == 1 and not candidates[0].get("version"):
+        installation = candidates[0]
+    diagnostics = {"installations": {"solidworks": installation}}
+    safe_output_path(output, output / "doctor.log").write_text(
+        json.dumps(diagnostics, indent=2), encoding="utf-8"
+    )
+    if not installation or not installation.get("executable"):
+        raise RuntimeError("BLOCKED: Cannot locate the SOLIDWORKS 2026 installation")
+    return diagnostics
+
+
 def resolve_material_database(config, executable):
-    """@brief 从诊断到的安装根目录或受控配置读取材料库，不依赖本机盘符。"""
+    """Find the configured material database or the one in the detected installation."""
     if config["material_database"]:
         return Path(config["material_database"])
     install = Path(executable).parent
@@ -101,11 +129,11 @@ def resolve_material_database(config, executable):
         candidate = install / "lang" / language / "sldmaterials" / "solidworks materials.sldmat"
         if candidate.is_file():
             return candidate
-    raise ValueError("BLOCKED: 安装目录及配置中均未找到材料库")
+    raise ValueError("BLOCKED: No material database found in the configuration or installation")
 
 
 def process_created_at(pid):
-    """@brief 使用 PID 与内核创建时间标识实例，避免 Windows PID 重用导致误判。"""
+    """Pair each PID with its creation time to distinguish reused process IDs."""
     import win32api
     import win32process
     handle = win32api.OpenProcess(0x1000, False, pid)
@@ -116,7 +144,7 @@ def process_created_at(pid):
 
 
 def validate_core_trace(events, report, run_id):
-    """@brief 核对关联、步骤、事件顺序和唯一终态，而非仅查找几个事件名称。"""
+    """Check trace identity, event order and a single terminal state."""
     if not events or any(event.get("run_id") != run_id for event in events):
         raise ValueError("CORE_TRACE_RUN_MISMATCH")
     core = report["execution_core"]

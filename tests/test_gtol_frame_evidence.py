@@ -1,4 +1,4 @@
-"""GTol 框格式和 XML 回读的边界。"""
+"""Check Gtol frame evidence regression."""
 from scripts import sw_drawing
 
 

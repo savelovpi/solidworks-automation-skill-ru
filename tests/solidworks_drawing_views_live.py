@@ -1,15 +1,13 @@
-"""任意标准视图子集与结构化剖视/局部视图的真机回归。
+"""Run live checks for standard, section and detail views.
 
-需要 Windows + SolidWorks + pywin32；文件名不以 test_ 开头，不会被 pytest 收集。
+Requires Windows, SOLIDWORKS and pywin32. Run this script explicitly.
 
-用法：
     python tests/solidworks_drawing_views_live.py --output-root output/views-live
 """
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import traceback
 from datetime import datetime
@@ -20,7 +18,6 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from sw_connect import get_com_member, get_sw_version  # noqa: E402
-from cad_installation import discover_installations  # noqa: E402
 from sw_drawing import export_sheet_to_pdf, generate_drawing_from_spec, inspect_drawing_structure  # noqa: E402
 from sw_hole_features import create_through_hole  # noqa: E402
 from sw_part import auto_dimension_sketch, extrude_boss, sketch, sketch_rectangle  # noqa: E402
@@ -28,34 +25,15 @@ from sw_rename_copy import _open_checked  # noqa: E402
 from sw_session import SolidWorksSession  # noqa: E402
 
 
-def _gbt_a3_candidates() -> list[str]:
-    roots: list[Path] = []
-    for installation in discover_installations("solidworks"):
-        executable = installation.get("executable")
-        if executable:
-            roots.append(Path(executable).parent)
-    roots.append(Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "SOLIDWORKS")
-    found: list[str] = []
-    for root in roots:
-        if not root.is_dir():
-            continue
-        try:
-            found.extend(str(path) for path in root.rglob("*.slddrt") if "a3" in path.name.casefold())
-        except OSError:
-            continue
-    return sorted(set(found))
-
-
 def _spec(source: Path, views: dict) -> dict:
     return {
         "schemaVersion": "1.0",
         "sourceModel": str(source),
         "documentType": "part",
-        "standard": "GB_T",
+        "standard": "ESKD",
         "projection": "first_angle",
         "paperSize": "A3",
         "modelSizeMm": [120, 80, 12],
-        "templateCandidates": _gbt_a3_candidates(),
         "views": views,
         "outputs": {"slddrw": True, "pdf": True, "report": True},
     }
@@ -69,18 +47,18 @@ def _build_plate(output_dir: Path, version, report: dict) -> tuple[Path, dict]:
             segments = sketch_rectangle(part, 0, 0, 0.12, 0.08)
             auto_dimension_sketch(part, sketch_segments=segments)
         if extrude_boss(part, sketch_name, 0.012) is None:
-            raise RuntimeError("安装板拉伸失败")
+            raise RuntimeError("Could not extrude the mounting plate.")
         try:
-            create_through_hole(part, (0.0, 0.0), 0.008, name="中心通孔")
+            create_through_hole(part, (0.0, 0.0), 0.008, name="Center Through Hole")
             report["hole"] = "created"
-        except Exception as error:  # noqa: BLE001 - 视图覆盖不依赖孔；记录后继续
+        except Exception as error:  # noqa: BLE001 - Log errors and continue because these view checks do not require a hole.
             report["hole"] = f"skipped: {type(error).__name__}: {error}"
         if not session.save(part, str(part_path)):
-            raise RuntimeError("安装板保存失败")
+            raise RuntimeError("Could not save the mounting plate.")
         info = get_sw_version(session.sw)
         session.close(model=part)
     if not part_path.is_file():
-        raise RuntimeError(f"零件未生成: {part_path}")
+        raise RuntimeError(f"No part was created at {part_path}")
     return part_path, info
 
 
@@ -90,19 +68,19 @@ def _check(scenario: dict, expected_views: list[str], expected_aux: dict) -> Non
     semantic = {item.get("semantic_view") for item in structure.get("views") or []}
     missing = [key for key in expected_views if key not in semantic]
     if missing:
-        raise RuntimeError(f"{scenario['name']} 缺少视图方向回读: {missing}; actual={sorted(semantic)}")
+        raise RuntimeError(f"{scenario['name']} is missing the following view orientations. {missing}; actual={sorted(semantic)}")
     pdf = (scenario["result"].get("outputs") or {}).get("pdf") or {}
     if not pdf.get("exists") or not pdf.get("size_bytes"):
-        raise RuntimeError(f"{scenario['name']} PDF 缺失或为空")
+        raise RuntimeError(f"{scenario['name']} has a missing or empty PDF.")
     auxiliary = generation.get("auxiliaryViews") or {}
     records = auxiliary.get("views") or []
     by_kind = {row.get("kind"): row for row in records}
     for kind, expected_type in expected_aux.items():
         record = by_kind.get(kind)
         if record is None:
-            raise RuntimeError(f"{scenario['name']} 未创建 {kind}: {auxiliary}")
+            raise RuntimeError(f"{scenario['name']} did not create {kind}: {auxiliary}")
         if int(record.get("type")) != expected_type:
-            raise RuntimeError(f"{scenario['name']} {kind} 回读类型 {record.get('type')} != {expected_type}")
+            raise RuntimeError(f"{scenario['name']} {kind} returned an unexpected view type. {record.get('type')} != {expected_type}")
 
 
 SCENARIOS = (
@@ -124,11 +102,11 @@ def _run_scenario(session, source: Path, spec: dict, output_dir: Path, name: str
         drawing, spec, str(source), sw_app=session.sw, initial_save_path=drawing_path, evidence_context={},
     )
     if generation.get("status") in {"failed", "blocked"}:
-        error = RuntimeError(f"{name} 生成失败: {generation.get('stage')} {generation.get('error_code')} {generation.get('message') or ''}")
+        error = RuntimeError(f"{name} failed at stage {generation.get('stage')} {generation.get('error_code')} {generation.get('message') or ''}")
         error.generation = generation
         raise error
     if not get_com_member(drawing, "ForceRebuild3", False) or not session.save(drawing, str(drawing_path)):
-        raise RuntimeError(f"{name} 工程图重建或保存失败")
+        raise RuntimeError(f"{name} failed to rebuild or save the drawing.")
     session.close(model=drawing)
     drawing = _open_checked(session, drawing_path)
     structure = inspect_drawing_structure(
@@ -157,8 +135,8 @@ def run(output_root: Path, *, version=None, only=None) -> dict:
         report["solidworks"] = solidworks
         scenarios = [row for row in SCENARIOS if only is None or row[0] in only]
         if not scenarios:
-            raise RuntimeError(f"未匹配任何场景: {sorted(only or [])}")
-        # 用户会话可能已打开较多文档；回归脚本每轮自行保存关闭，仅为本次放行预算。
+            raise RuntimeError(f"No scenarios matched the selection {sorted(only or [])}")
+        # This run closes its own documents after saving. Increase the session limit only for this test.
         with SolidWorksSession(version=version, visible=True, wait_seconds=20, max_documents=24) as session:
             for name, views, expected_views, expected_aux in scenarios:
                 spec = _spec(part_path, views)
@@ -176,10 +154,10 @@ def run(output_root: Path, *, version=None, only=None) -> dict:
                 scenario = {"name": name, "result": result, "spec": spec}
                 report["scenarios"][name] = scenario
                 if result["status"] != "pass":
-                    raise RuntimeError(f"{name} 未导出 PDF")
+                    raise RuntimeError(f"{name} failed to export a PDF.")
                 _check(scenario, expected_views, expected_aux)
         report["status"] = "ok"
-    except Exception as error:  # noqa: BLE001 - 回归脚本需要记录全部失败上下文
+    except Exception as error:  # noqa: BLE001 - Include the full failure context in the test report.
         report["status"] = "failed"
         report["error"] = f"{type(error).__name__}: {error}"
         report["traceback"] = traceback.format_exc()
@@ -188,10 +166,10 @@ def run(output_root: Path, *, version=None, only=None) -> dict:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="任意视图子集/剖视/局部视图真机回归")
+    parser = argparse.ArgumentParser(description="Run live checks for standard view subsets, sections and details.")
     parser.add_argument("--output-root", default=str(ROOT / "output" / "drawing-views-live"))
     parser.add_argument("--version", type=int, default=None)
-    parser.add_argument("--scenario", action="append", default=None, help="只跑指定场景，可重复")
+    parser.add_argument("--scenario", action="append", default=None, help="Run only the selected scenario. Repeat this option for multiple scenarios.")
     args = parser.parse_args(argv)
     result = run(Path(args.output_root), version=args.version, only=args.scenario)
     print(json.dumps({key: result[key] for key in ("status", "run_id", "output_dir", "error") if key in result}, ensure_ascii=False, indent=2))

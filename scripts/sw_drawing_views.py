@@ -1,4 +1,4 @@
-"""从模型选择主视方向，创建并核验 SolidWorks 派生视图。"""
+"""Select the front orientation and create and verify derived SOLIDWORKS drawing views."""
 from __future__ import annotations
 
 from fractions import Fraction
@@ -7,14 +7,14 @@ import math
 
 from scripts.sw_connect import create_empty_dispatch_variant, get_com_member
 
-# CreateDrawViewFromModelView3 需要模型保存的本地化视图名。
+# CreateDrawViewFromModelView3 requires the exact localized view name stored in the model.
 _MODEL_VIEW_NAMES = {
-    "front": {"*front", "*前视"},
-    "top": {"*top", "*上视", "*俯视"},
-    "right": {"*right", "*右视"},
-    "back": {"*back", "*后视"},
-    "bottom": {"*bottom", "*下视", "*仰视"},
-    "left": {"*left", "*左视"},
+    "front": {"*front", "*\u524d\u89c6"},
+    "top": {"*top", "*\u4e0a\u89c6", "*\u4fef\u89c6"},
+    "right": {"*right", "*\u53f3\u89c6"},
+    "back": {"*back", "*\u540e\u89c6"},
+    "bottom": {"*bottom", "*\u4e0b\u89c6", "*\u4ef0\u89c6"},
+    "left": {"*left", "*\u5de6\u89c6"},
 }
 STANDARD_ROLES = {role: role.capitalize() for role in ("front", "top", "bottom", "left", "right", "isometric")}
 DERIVED_VIEW_TYPES = {"sections": 2, "details": 3}  # swDrawingSectionView, swDrawingDetailView
@@ -48,12 +48,12 @@ def detail_scale_ratio(value):
         if ratio <= 0 or not math.isfinite(float(ratio)):
             raise ValueError()
     except (ValueError, ZeroDivisionError, OverflowError) as error:
-        raise ValueError("局部放大比例必须为有限正数") from error
+        raise ValueError("The detail scale must be finite and positive.") from error
     return [ratio.numerator, ratio.denominator]
 
 
 def validate_view_requests(spec, paper_sizes):
-    """在修改文档前检查自动主视及模型坐标派生视图。"""
+    """Validate automatic front orientation and model-based derived views before editing the document."""
     views = spec.get("views") or {}
     requests = list(_model_view_requests(views))
     if not auto_front_requested(spec) and not requests:
@@ -65,7 +65,7 @@ def validate_view_requests(spec, paper_sizes):
     issues = []
     if spec.get("documentType") != "part":
         issues.append({"code": "DRAWING_NATIVE_VIEWS_PART_REQUIRED", "path": "documentType",
-                       "message": "自动主视、剖视和局部放大当前适用于单零件"})
+                       "message": "Automatic front orientation, sections and details currently require a single part."})
     sheet = paper_sizes.get(spec.get("paperSize"))
     validators = {
         collection: Draft202012Validator({"$defs": schema["$defs"], "properties": schema["properties"],
@@ -76,14 +76,14 @@ def validate_view_requests(spec, paper_sizes):
         path = f"views.{collection}[{index}]"
         if not validators[collection].is_valid(row):
             issues.append({"code": "DRAWING_REQUESTED_VIEWS_UNSUPPORTED", "path": path,
-                           "message": "剖视和局部放大需要父视图、模型坐标和明确图纸位置"})
+                           "message": "Sections and details require a parent view, model coordinates and an explicit sheet position."})
             continue
         if row["parentView"] not in views:
             issues.append({"code": "DRAWING_AUXILIARY_VIEW_SPEC_INVALID", "path": path + ".parentView",
-                           "message": "派生视图必须引用已请求的正交标准视图"})
+                           "message": "A derived view must reference an orthographic standard view included in the request."})
         if sheet and any(value >= sheet[axis] * 1000 for value, axis in zip(row["positionMm"], ("width_m", "height_m"))):
             issues.append({"code": "DRAWING_POSITION_OUTSIDE_SHEET", "path": path + ".positionMm",
-                           "message": "派生视图位置必须位于图幅内"})
+                           "message": "The derived view position must lie within the sheet."})
         if collection == "details":
             try:
                 detail_scale_ratio(row["scale"])
@@ -101,14 +101,14 @@ def _scale(view):
     numerator, denominator = get_com_member(view, "ScaleRatio")
     scale = numerator / denominator
     if not math.isfinite(scale) or scale <= 0:
-        raise RuntimeError("无法回读有效视图比例")
+        raise RuntimeError("Could not read a valid view scale.")
     return scale
 
 
 def _transform_data(transform):
     data = tuple(get_com_member(transform, "ArrayData"))
     if len(data) != 16 or any(not math.isfinite(value) for value in data) or data[12] <= 0:
-        raise RuntimeError("无法回读有效的视图坐标变换")
+        raise RuntimeError("Could not read a valid view coordinate transform.")
     return data
 
 
@@ -124,22 +124,22 @@ def _mapped_point(point, transform):
 
 
 def _oriented_model_size(size_mm, rotation):
-    # IMathTransform 的前三行给出模型各坐标轴在新坐标系中的方向。
+    # The first three rows of IMathTransform describe the model axes in the new coordinate system.
     return [sum(abs(rotation[3 * axis + index]) * size_mm[axis] for axis in range(3)) for index in range(3)]
 
 
 def _view_visible_edges(view):
     components = get_com_member(view, "GetVisibleComponents") or ()
     if len(components) != 1:
-        raise RuntimeError("不能确认单零件视图的可见几何")
+        raise RuntimeError("Could not verify the visible geometry of the single-part view.")
     count = get_com_member(view, "GetVisibleEntityCount2", components[0], 1)  # swViewEntityType_Edge
     if not isinstance(count, int) or count <= 0:
-        raise RuntimeError("视图没有可回读的可见边")
+        raise RuntimeError("The view contains no readable visible edges.")
     return count
 
 
 def select_main_view(drawing, model, source_path, model_size_mm, configuration):
-    """在独立暂态图纸上比较六个标准方向的原生可见边，优先保留可见形状信息。"""
+    """Compare visible edges in six standard orientations on a temporary sheet to maximize shape visibility."""
     import pythoncom
     from win32com.client import VARIANT
 
@@ -147,34 +147,34 @@ def select_main_view(drawing, model, source_path, model_size_mm, configuration):
     for name in get_com_member(model, "GetModelViewNames") or ():
         direction = _orientation(name)
         if direction and direction in available:
-            raise ValueError("源模型的标准视图名称不唯一")
+            raise ValueError("The source model contains duplicate standard view names.")
         if direction:
             available[direction] = name
     if set(available) != set(_MODEL_VIEW_NAMES):
-        raise ValueError("无法识别源模型的六个本地化标准视图名称")
+        raise ValueError("Could not identify all six localized standard views in the source model.")
     views = []
     for direction in _MODEL_VIEW_NAMES:
         name = available[direction]
         view = get_com_member(drawing, "CreateDrawViewFromModelView3", source_path, name, 0.15, 0.15, 0.0)
         if view is None or get_com_member(view, "ReferencedConfiguration") != configuration:
-            raise RuntimeError(f"无法为源配置创建主视候选 {name}")
+            raise RuntimeError(f"Could not create a candidate front view for the source configuration in orientation {name}")
         view.UseSheetScale = 0
         view.ScaleRatio = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, (1.0, 1.0))
         if not get_com_member(view, "SetDisplayMode3", False, 2, False, True):  # swViewDisplayMode_HiddenLinesRemoved
-            raise RuntimeError(f"无法读取候选 {name} 的消隐线轮廓")
+            raise RuntimeError(f"Could not read the outline of candidate {name} with hidden lines removed.")
         views.append((direction, name, view))
     if not get_com_member(drawing, "ForceRebuild3", False):
-        raise RuntimeError("主视候选视图重建失败")
+        raise RuntimeError("Could not rebuild a candidate front view.")
     candidates = []
     for direction, name, view in views:
         if _orientation(get_com_member(view, "GetOrientationName")) != direction or get_com_member(view, "GetDisplayMode") != 2:
-            raise RuntimeError(f"主视候选 {name} 的方向或消隐模式回读不一致")
+            raise RuntimeError(f"Candidate {name} has an unexpected orientation or hidden-line display mode.")
         left, bottom, right, top = get_com_member(view, "GetOutline")
         area = (right - left) * (top - bottom) / _scale(view) ** 2
         candidate = {"orientation": direction, "modelViewName": name, "visibleEdges": _view_visible_edges(view),
                      "outlineAreaM2": round(area, 12), "layoutSizeMm": _oriented_model_size(model_size_mm, _model_to_sheet(view))}
         if not math.isfinite(area) or area <= 0:
-            raise RuntimeError(f"主视候选 {name} 的包围轮廓不可用")
+            raise RuntimeError(f"Candidate {name} has no usable bounding outline.")
         candidates.append(candidate)
     selected = max(candidates, key=lambda candidate: (candidate["visibleEdges"], candidate["outlineAreaM2"]))
     return {"method": "visible_edges_then_outline_area", "selected": selected, "candidates": candidates}
@@ -195,7 +195,7 @@ def verify_projected_views(views, selection, projection):
     front = views["front"]
     name = _view_name(front)
     if get_com_member(front, "Type") != 7 or _orientation(get_com_member(front, "GetOrientationName")) != selection["selected"]["orientation"]:
-        raise RuntimeError("原生主视方向与候选选择不一致")
+        raise RuntimeError("The native front orientation differs from the selected candidate.")
     x_axis, y_axis, normal = _view_axes(front)
     neg_x, neg_y, inward = (tuple(-value for value in axis) for axis in (x_axis, y_axis, normal))
     expected_projections = {
@@ -212,18 +212,18 @@ def verify_projected_views(views, selection, projection):
         view = views[role]
         base = get_com_member(view, "GetBaseView")
         if get_com_member(view, "Type") != 4 or base is None or _view_name(base) != name:
-            raise RuntimeError(f"{role} 视图未关联主视图")
+            raise RuntimeError(f"{role} view is not linked to the front view.")
         actual = _view_axes(view)
         if any(not math.isclose(a, b, abs_tol=1e-7, rel_tol=0)
                for axis, expected in zip(actual, expected_axes) for a, b in zip(axis, expected)):
-            raise RuntimeError(f"{role} 视图的原生投影方向不一致")
+            raise RuntimeError(f"{role} view has an unexpected projection direction.")
         position = get_com_member(view, "Position")
         if (abs(position[1 - moving_axis] - front_position[1 - moving_axis]) > 1e-5
                 or side * direction * (position[moving_axis] - front_position[moving_axis]) <= 0):
-            raise RuntimeError(f"{role} 视图的对齐或投影位置不一致")
+            raise RuntimeError(f"{role} view has an unexpected alignment or projected position.")
     isometric = views.get("isometric")
     if isometric is not None and orientation(get_com_member(isometric, "GetOrientationName")) != "isometric":
-        raise RuntimeError("原生等轴测视图的模型方向不一致")
+        raise RuntimeError("The native isometric view has an unexpected model orientation.")
 
 
 def _sheet_to_sketch(view):
@@ -240,7 +240,7 @@ def _sketch_point(point):
 
 
 def read_derived_view(view):
-    """回读原生父子关系、可见几何及切线或局部圆的实际形状。"""
+    """Read native parent and child links, visible geometry and the cutting line or detail circle."""
     native_type = get_com_member(view, "Type")
     if native_type not in (2, 3):
         return {}
@@ -248,7 +248,7 @@ def read_derived_view(view):
     parent = get_com_member(view, "GetBaseView")
     owner = get_com_member(view, "GetSection" if section else "GetDetail")
     if parent is None or owner is None:
-        raise RuntimeError("派生视图缺少原生父视图或轮廓对象")
+        raise RuntimeError("The derived view is missing its native parent view or outline object.")
     evidence = {
         "kind": "section" if section else "detail", "label": get_com_member(owner, "GetLabel"),
         "parentName": _view_name(parent), "positionM": list(get_com_member(view, "Position")[:2]),
@@ -259,7 +259,7 @@ def read_derived_view(view):
     if section:
         line = list(get_com_member(owner, "GetLineInfo") or ())
         if len(line) == 12:
-            # 单段切线的每端包含切线端点和箭头起点。
+            # Each end of a single-segment cutting line contains the endpoint and the start of the arrow.
             evidence["cutLineSketchM"] = [line[:3], line[6:9]]
         evidence["hatchCount"] = get_com_member(view, "GetFaceHatchCount")
     else:
@@ -277,7 +277,7 @@ def _same_point(actual, expected, tolerance=1e-6):
 
 
 def derived_view_matches(evidence, row, kind):
-    """按实际原生对象核对标签、切线／圆和图纸放置位置。"""
+    """Verify labels, cutting lines, detail circles and sheet positions against native objects."""
     try:
         if evidence["kind"] != kind or evidence["label"] != row["id"] or evidence["visibleEdges"] <= 0:
             return False
@@ -294,7 +294,7 @@ def derived_view_matches(evidence, row, kind):
                 return False
             start, end = evidence["cutLineSketchM"]
             advance = (1.0, 0.0) if row["axis"] == "horizontal" else (0.0, 1.0)
-            # 将切线两端换回图纸基向量对应的草图方向，确认经过指定模型点。
+            # Transform the cutting line into sketch coordinates along the sheet axes and check the requested point.
             second = _mapped_point((x + advance[0], y + advance[1], 0.0), transform)
             direction = [b - a for a, b in zip(center, second)]
             norm = math.sqrt(sum(value * value for value in direction))
@@ -332,7 +332,7 @@ def _move_detail_anchor(view, point, target):
 
 
 def create_derived_views(drawing, requests, views):
-    """在父视图自己的草图坐标系内作图，再调用原生剖视或局部视图 API。"""
+    """Sketch in the parent view coordinate system and invoke the native section or detail view API."""
     model_requests = list(_model_view_requests(requests))
     if not model_requests:
         return []
@@ -348,12 +348,12 @@ def create_derived_views(drawing, requests, views):
         x, y, _ = _mapped_point(point, _model_to_sheet(parent))
         left, bottom, right, top = get_com_member(parent, "GetOutline")
         if not (left < x < right and bottom < y < top):
-            raise ValueError(f"视图 {row['id']} 的目标投影超过父视图")
+            raise ValueError(f"The projected target of view {row['id']} lies outside the parent view.")
         transform = _sheet_to_sketch(parent)
         position = _millimetres_to_metres(row["positionMm"])
         get_com_member(drawing, "ClearSelection2", True)
         if not get_com_member(drawing, "ActivateView", name):
-            raise RuntimeError("无法激活派生视图的父视图")
+            raise RuntimeError("Could not activate the parent of the derived view.")
         if section:
             endpoints = (
                 ((x, bottom - 0.004, 0.0), (x, top + 0.004, 0.0))
@@ -366,29 +366,29 @@ def create_derived_views(drawing, requests, views):
             numerator, denominator = detail_scale_ratio(row["scale"])
             parent_scale = _scale(parent)
             if numerator / denominator <= parent_scale:
-                raise ValueError("局部视图比例必须大于父视图比例")
+                raise ValueError("The detail view scale must exceed the parent view scale.")
             center = _mapped_point((x, y, 0.0), transform)
             radius = row["radiusMm"] / 1000.0 * parent_scale * transform[12]
             segment = get_com_member(sketch_manager, "CreateCircleByRadius", *center, radius)
         if segment is None or not get_com_member(segment, "Select4", False, create_empty_dispatch_variant()):
-            raise RuntimeError(f"无法选中 {row['id']} 的原生切线或局部圆")
+            raise RuntimeError(f"Could not select the cutting line or detail circle for {row['id']}.")
         if section:
             view = add_section_view(drawing, *position, label=row["id"], options=1)
         else:
             view = add_detail_view(drawing, *position, label=row["id"], scale=(numerator, denominator), shape_intensity=0)
         if view is None or get_com_member(view, "Type") != DERIVED_VIEW_TYPES[collection]:
-            raise RuntimeError(f"未生成原生派生视图 {row['id']}")
+            raise RuntimeError(f"Could not create native derived view {row['id']}")
         if not section:
             _move_detail_anchor(view, point, position)
         created.append((row, name, view, "section" if section else "detail"))
     get_com_member(drawing, "ClearSelection2", True)
     if not get_com_member(drawing, "ForceRebuild3", False):
-        raise RuntimeError("派生视图重建失败")
+        raise RuntimeError("Could not rebuild the derived view.")
     result = []
     for row, parent_name, view, kind in created:
         evidence = read_derived_view(view)
         if evidence.get("parentName") != parent_name or not derived_view_matches(evidence, row, kind):
-            raise RuntimeError(f"派生视图 {row['id']} 的切线、放大圆、位置或可见几何未通过回读")
+            raise RuntimeError(f"Derived view {row['id']} failed verification of its cutting line, detail circle, position or visible geometry.")
         result.append({"spec": row, "kind": kind, "actualName": _view_name(view), "created": evidence})
     return result
 
@@ -402,9 +402,9 @@ def verify_derived_views(drawing, created, standard_views):
         row = record["spec"]
         candidates = [view for view in actual if _view_name(view) == record["actualName"]]
         if len(candidates) != 1:
-            raise RuntimeError(f"重开后无法确认派生视图 {row['id']} 的身份")
+            raise RuntimeError(f"Could not identify derived view {row['id']} after reopening.")
         evidence = read_derived_view(candidates[0])
         parent_name = _view_name(standard_views[row["parentView"]])
         if evidence.get("parentName") != parent_name or not derived_view_matches(evidence, row, record["kind"]):
-            raise RuntimeError(f"重开后派生视图 {row['id']} 的原生关系、形状或比例不一致")
+            raise RuntimeError(f"After reopening, derived view {row['id']} has different native links, geometry or scale.")
         record["reopened"] = evidence

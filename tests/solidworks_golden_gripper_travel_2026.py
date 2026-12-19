@@ -1,4 +1,4 @@
-"""@brief P0-2.1：真实夹爪机械保持及九组合行程；不含同步、动力或制造放行。"""
+"""Native gripper retention and nine travel combinations, excluding drives and dynamics."""
 from __future__ import annotations
 import csv
 import gc
@@ -23,12 +23,12 @@ SNAPSHOT_KEYS=('parts','built','reopened','step_reopened','travel_report','toler
 
 
 def load_spec():
-    """@brief 唯一规格来源；运行配置不能覆盖尺寸、公差或人工门禁。"""
+    """Load the fixed dimensions, tolerances and review requirements."""
     return next(w['real_acceptance_2026'] for w in load_golden_workflows()['workflows'] if w['id']==CASE_ID)
 
 
 def transform(instance,z=None):
-    """@brief 初始位姿仅作插入和求解请求，不能代替真实 Mate。"""
+    """Use initial poses for insertion and solver requests. Verify actual mates separately."""
     xyz=list(instance['translation_mm'])
     if z is not None: xyz[2]=z
     angle=instance.get('angle_x',0); c,s=math.cos(angle),math.sin(angle)
@@ -36,12 +36,12 @@ def transform(instance,z=None):
 
 
 def world(point,t,vector=False):
-    """@brief 使用原生变换数组将局部几何映射到装配坐标。"""
+    """Transform local geometry into assembly coordinates using the native matrix."""
     return [sum(point[j]*t[j*3+i] for j in range(3))+(0 if vector else t[9+i]*1000) for i in range(3)]
 
 
 def part_contract(name,spec=None):
-    """@brief 对互不相交的孔、凸台计算名义体积/质心和圆柱面积，供真实 B-Rep 回读比较。"""
+    """Compute reference volumes, centroids and cylindrical areas for disjoint features."""
     s=spec or load_spec(); p=s['parts'][name]; signed=[]; cylinders=[]
     def cylinder(d,length,center,axis,internal):
         cylinders.append({'diameter_mm':d,'origin_mm':center,'axis':axis,'internal':internal,'area_mm2':math.pi*d*length})
@@ -74,18 +74,18 @@ def part_contract(name,spec=None):
 
 
 def cylinder_groups(cylinders):
-    """@brief 归并 STEP 接缝，仅按同轴/直径归并面积；不丢弃未知圆柱。"""
+    """Join STEP seams by axis and diameter while retaining unknown cylinders."""
     groups={}
     for c in cylinders:
         axis=c['axis']; main=max(range(3),key=lambda i:abs(axis[i]))
-        if not all(near(abs(axis[i]),1 if i==main else 0,1e-6) for i in range(3)): raise ValueError('未知圆柱轴')
+        if not all(near(abs(axis[i]),1 if i==main else 0,1e-6) for i in range(3)): raise ValueError('Unrecognized cylinder axis')
         key=(main,round(c['diameter_mm'],4),*[round(c['origin_mm'][i],4) for i in range(3) if i!=main],bool(c['internal']))
         groups[key]=groups.get(key,0)+c['area_mm2']
     return groups
 
 
 def geometry_matches(actual,expected):
-    """@brief 逐体匹配体积、质心、所有圆柱孔径/轴线/面积；缺失或未知失败。"""
+    """Match body volume, centroid and every cylindrical diameter, axis and area."""
     if not near(actual.get('volume_mm3'),expected['volume_mm3'],.1): return False
     if len(actual.get('center_mm',[]))!=3 or not all(near(a,b,.01) for a,b in zip(actual['center_mm'],expected['center_mm'])): return False
     a,b=cylinder_groups(actual['cylinders']),cylinder_groups(expected['cylinders'])
@@ -93,7 +93,7 @@ def geometry_matches(actual,expected):
 
 
 def validate_part(snap,name,spec=None):
-    """@brief 验证原生参数、完全约束草图、特征树、材料、体积与功能孔。"""
+    """Check parameters, fully defined sketches, features, material, volume and holes."""
     s=spec or load_spec(); p=s['parts'][name]; contract=part_contract(name,s)
     boss_count=len(p.get('bosses',[])) or (3 if 'head_diameter' in p else 1)
     cuts=sum(k in p for k in ('guide','tie','finger_holes','mount'))
@@ -113,12 +113,12 @@ def validate_part(snap,name,spec=None):
 
 
 def description(name,spec):
-    """@brief BOM 使用实际规格；自定义铆钉不是标准件或预紧证明。"""
-    return 'P0-2.1 保持与限位结构；'+name+'；mm；'+json.dumps(spec['parts'][name],ensure_ascii=False,sort_keys=True)
+    """Describe actual part dimensions in the BOM. Custom rivets do not prove preload."""
+    return 'Retention and travel stop for '+name+' (mm) '+json.dumps(spec['parts'][name],ensure_ascii=False,sort_keys=True)
 
 
 def mate_contract(spec=None):
-    """@brief 固定件用三基准 Mate，滑块保留双导杆同心及真实距离上下限。"""
+    """Mate fixed parts to three datums and constrain each slider to both rods and travel limits."""
     s=spec or load_spec(); rows=[]
     for role,i in s['instances'].items():
         if role=='base' or role.startswith('slider'): continue
@@ -133,7 +133,7 @@ def mate_contract(spec=None):
         for index,(left,right,distance) in enumerate(planes):
             rows.append({'name':role+'_datum_'+str(index),'roles':[role,other],'type':5 if distance else (3 if role.startswith('rod_') else 0),
                 'planes':[left,right],'distance_mm':abs(distance),
-                # 铆钉绕 X 转 90° 后，Top 法向与滑块 Front 相反；沿反向法向修正距离符号。
+                # Rotating the rivet 90 degrees about X reverses the normal. Reverse the distance sign as well.
                 'flip':bool(distance>0) ^ bool(i.get('angle_x') and left=='Top Plane')})
     for role in ('slider_left','slider_right'):
         for rod,x in [('rod_left',-18),('rod_right',18)]: rows.append({'name':role+'_'+rod,'roles':[role,rod],'type':1,'left_x':x,'right_x':0})
@@ -146,7 +146,7 @@ def mate_contract(spec=None):
 
 
 def positions_for(left,right,spec=None):
-    """@brief 两组独立移动，手指及其真实连接件必须随对应滑块移动。"""
+    """Move each slider independently and check its finger and fasteners."""
     s=spec or load_spec(); result={}
     for role,i in s['instances'].items():
         side='slider_left' if role in ('slider_left','finger_left') or i.get('parent')=='slider_left' else 'slider_right' if role in ('slider_right','finger_right') or i.get('parent')=='slider_right' else None
@@ -157,7 +157,7 @@ def positions_for(left,right,spec=None):
 
 
 def expected_neutral(spec=None):
-    """@brief STEP 与原生装配共享同一名义几何合同，不接受仅实体数量一致。"""
+    """Use the same nominal geometry for native assemblies and STEP bodies."""
     s=spec or load_spec(); result=[]
     for role,i in s['instances'].items():
         body=part_contract(i['part'],s); t=transform(i)
@@ -169,7 +169,7 @@ def expected_neutral(spec=None):
 
 
 def neutral_valid(snapshot,spec=None):
-    """@brief 逐实体唯一匹配原生零件参数几何，STEP 缺件/错位/错孔均失败。"""
+    """Match each STEP body by geometry and reject missing, misplaced or incorrect parts."""
     targets=expected_neutral(spec); bodies=snapshot['bodies']; used=set()
     if snapshot.get('errors')!=[] or len(bodies)!=len(targets): return False
     for target in targets:
@@ -180,7 +180,7 @@ def neutral_valid(snapshot,spec=None):
 
 
 def bom_valid(rows,spec=None):
-    """@brief 八种真实零件及各实例数量与 BOM 原生属性一致。"""
+    """Check eight part types and all quantities against native BOM properties."""
     s=spec or load_spec(); wanted={p:sum(i['part']==p for i in s['instances'].values()) for p in s['parts']}
     return len(rows)==len(wanted) and {Path(r['file']).stem:r['quantity'] for r in rows}==wanted and all(
         r['excluded_from_bom'] is False and r['part_number']=='P021-'+Path(r['file']).stem.upper()
@@ -188,7 +188,7 @@ def bom_valid(rows,spec=None):
 
 
 def native_valid(snapshot,positions=None,spec=None,interference_required=True):
-    """@brief 位姿、关联实体、限位特征与实际计算交叉验证；不依赖缓存 PASS。"""
+    """Cross-check poses, linked entities, limit mates and actual calculations."""
     s=spec or load_spec(); poses=positions or positions_for(-40,22,s); components=snapshot['components']; mates=snapshot['mates']
     checks={'rebuild':snapshot.get('rebuild') is True,'components':len(components)==len(poses) and {c['role'] for c in components}==set(poses),
         'unique_ids':len({c['id'] for c in components})==len(poses),
@@ -216,7 +216,7 @@ def native_valid(snapshot,positions=None,spec=None,interference_required=True):
 
 
 def tolerance_contract(spec=None):
-    """@brief 表内公差可追溯；其它公差明确待确认，不能冒充制造标准验收。"""
+    """Report tabulated tolerances and flag unconfirmed values for review."""
     s=spec or load_spec(); f=s['fit']; shaft=f['shaft_limits_mm']; hole=f['hole_limits_mm']
     clearance=[hole[0]-shaft[1],hole[1]-shaft[0]]
     return {'fit':f,'modeled_shaft_mm':s['parts']['rod']['diameter'],'modeled_hole_mm':s['guide_hole_diameter_mm'],
@@ -225,7 +225,7 @@ def tolerance_contract(spec=None):
 
 
 def travel_valid(rows,spec=None):
-    """@brief 九组合工况必须全部有原生计算、健康 Mate、真实止挡接触和导杆覆盖。"""
+    """Require healthy mates, stop contact and guide coverage for all nine poses."""
     s=spec or load_spec(); combinations=set(itertools.product(s['travel_mm']['slider_left'],s['travel_mm']['slider_right']))
     if len(rows)!=9 or {(r['left_mm'],r['right_mm']) for r in rows}!=combinations: return False
     for row in rows:
@@ -256,7 +256,7 @@ def travel_valid(rows,spec=None):
 
 
 def request_valid(row):
-    """@brief 请求自身必须真实编组、回读且被求解器执行，不能以缓存的成功标记替代。"""
+    """Confirm transform marshaling, readback and solver execution."""
     wanted=row.get('requested_transform',[]); actual=row.get('request_readback',[])
     update=row.get('mate_update',{})
     return row.get('solver_success') is True and len(wanted)==len(actual)==len(row.get('actual_transform',[]))==16 \
@@ -266,11 +266,11 @@ def request_valid(row):
 
 
 def overtravel_valid(rows,spec=None):
-    """@brief 四个未提交 Mate 参数的变换请求须保持合法位姿；不作为机械接触阻挡证明。"""
+    """Check four uncommitted transform requests without claiming physical contact blocking."""
     s=spec or load_spec(); expected={(role,target) for role,b in s['travel_mm'].items() for target in (b[0]-2,b[-1]+2)}
     if len(rows)!=4 or {(r['role'],r['requested_mm']) for r in rows}!=expected: return False
     for row in rows:
-        # 越限请求允许求解器返回 False，但请求的编组必须真实；实际位置必须保持在界内。
+        # A rejected motion is valid only if marshaling succeeded and the actual pose remains in bounds.
         wanted=row.get('requested_transform',[]); readback=row.get('request_readback',[]); actual=row.get('actual_transform',[])
         if row.get('positioning_method')!='native_transform_request_no_parameter_commit': return False
         if len(wanted)!=len(readback) or len(wanted)!=16 or len(actual)!=16 or not all(near(a,b,1e-10) for a,b in zip(wanted,readback)) or not near(wanted[11]*1000,row['requested_mm'],1e-8): return False
@@ -282,7 +282,7 @@ def overtravel_valid(rows,spec=None):
 
 
 def physical_overtravel_valid(rows,spec=None):
-    """@brief 四个真实越限必须产生对应止挡穿透且被正常规则拒绝；不声称接触求解器自动阻挡。"""
+    """Reject all four forced overtravel cases on measured stop penetration."""
     s=spec or load_spec();expected={(role,target) for role,b in s['travel_mm'].items() for target in (b[0]-2,b[-1]+2)}
     if len(rows)!=4 or {(r['request']['role'],r['request']['requested_mm']) for r in rows}!=expected:return False
     for row in rows:
@@ -300,14 +300,14 @@ def physical_overtravel_valid(rows,spec=None):
 
 
 def extra_evidence():
-    """@brief 保持、配合、九工况和全部原生零件均为必需证据。"""
+    """Require retention, mates, nine poses and evidence from every native part."""
     return {'spec.json','engineering_plan.json','parts.json','travel_report.json','tolerance_report.json','native_fault_controls.json','bom.csv',
         'assembly_progress.json',*(f'checkpoints/{stage}.SLDASM' for stage in ('components_inserted','before_travel_limits','mates_created')),
         *(f'parts/{name}.SLDPRT' for name in load_spec()['parts'])}
 
 
 def workflow_checks(report):
-    """@brief 每次从原始事实重算；只能接受预期人工 Review 阻塞。"""
+    """Recompute from raw data and accept only an expected manual review block."""
     s=load_spec(); parts=report['parts']; checks={'eight_native_parts':set(parts)==set(s['parts'])}
     for name in s['parts']: checks['part_'+name]=all(validate_part(parts[name][stage],name,s)['status']=='pass' for stage in ('built','reopened'))
     for stage in ('built','reopened'):
@@ -333,7 +333,7 @@ def workflow_checks(report):
 
 
 def inspect_delivery(output,report):
-    """@brief 磁盘 BOM、独立规格及所有装配引用必须属于本轮并与真实哈希一致。"""
+    """Check BOM, specification and references against this run's files and hashes."""
     s=load_spec()
     if json.loads((output/'spec.json').read_text(encoding='utf-8'))!=s: raise ValueError('SPEC_MISMATCH')
     with (output/'bom.csv').open(encoding='utf-8-sig',newline='') as stream: rows=list(csv.DictReader(stream))
@@ -346,7 +346,7 @@ def inspect_delivery(output,report):
 
 
 def create_parts(session,output,report,spec):
-    """@brief 参数化实体和贯穿功能接口；铆钉为成形后双头实体，不含装饰螺纹。"""
+    """Create functional through holes and double-headed formed rivets without threads."""
     from scripts.sw_connect import get_com_member as member
     from scripts.sw_part import sketch,sketch_circle,sketch_rectangle,extrude_boss,extrude_cut
     from scripts.sw_sketch_quality import fully_define_sketch
@@ -365,7 +365,7 @@ def create_parts(session,output,report,spec):
                 else: sketch_rectangle(model,cx/1000,cy/1000,x/1000,y/1000)
                 fully_define_sketch(model)
             boss=extrude_boss(model,ref,depth/1000,direction=False,start_offset=start/1000)
-            if boss is None: raise RuntimeError('凸台失败: '+name)
+            if boss is None: raise RuntimeError('Boss creation failed: '+name)
             boss.Name=name+'_boss_'+str(index); bosses.append(str(member(boss,'Name')))
         cuts=[]
         if 'guide' in p: cuts.append(('Front Plane',[[x,0,0] for x in spec['guide_centers_mm']],spec['guide_hole_diameter_mm']))
@@ -379,53 +379,53 @@ def create_parts(session,output,report,spec):
                     local=world(point,t); sketch_circle(model,local[0]/1000,local[1]/1000,diameter/2000)
                 fully_define_sketch(model)
             cut=extrude_cut(model,ref,0,direction=True,both_directions=plane=='Top Plane')
-            if cut is None: raise RuntimeError('功能贯穿孔失败: '+name+' '+str(index))
+            if cut is None: raise RuntimeError('Through hole creation failed: '+name+' '+str(index))
             cut.Name=name+'_cut_'+str(index)
         member(model,'SetMaterialPropertyName2','',str(database),p['material'])
         result=set_custom_properties(model,{'PartNumber':'P021-'+name.upper(),'Description':description(name,spec),'Material':p['material']})
-        if result['success'] is not True: raise RuntimeError('原生属性回读失败: '+name)
+        if result['success'] is not True: raise RuntimeError('Native property readback failed: '+name)
         color=[.3,.4,.6] if name in ('base','support','endplate') else [.8,.5,.15] if name=='slider' else [.7,.7,.72] if name in ('rod','tie_rivet','finger_rivet') else [.35,.35,.38]
         set_document_appearance(model,color)
         report['parts'][name]={}
         for stage in ('built','reopened'):
-            if member(model,'ForceRebuild3',False) is not True: raise RuntimeError('零件重建失败')
+            if member(model,'ForceRebuild3',False) is not True: raise RuntimeError('Part rebuild failed')
             snap=snapshot_model(model,bosses[0]); snap['neutral']=previous.neutral_snapshot(model)
             snap['validation']=validate_part(snap,name,spec); report['parts'][name][stage]=snap
             write_json(output/'parts.json',report['parts'])
             if snap['validation']['status']!='pass':
                 failed=output/'failures'/f'{name}_{stage}.SLDPRT';failed.parent.mkdir(exist_ok=True)
                 if not failed.exists(): session.save(model=model,file_path=str(failed))
-                raise RuntimeError('零件几何失败: '+name+' '+str(snap['validation']))
+                raise RuntimeError('Part geometry failed: '+name+' '+str(snap['validation']))
             if stage=='built':
                 path=output/'parts'/f'{name}.SLDPRT'
-                if path.exists() or not session.save(model=model,file_path=str(path)): raise RuntimeError('零件保存失败')
+                if path.exists() or not session.save(model=model,file_path=str(path)): raise RuntimeError('Part save failed')
                 session.close(model=model); model=session.open(str(path),silent=True)
-        session.close(model=model); print('零件完成: '+name,flush=True)
+        session.close(model=model); print('Part completed: '+name,flush=True)
 
 
 def create_assembly(session,output,spec,template):
-    """@brief 真实 Mate 定位与距离上下限；所有矩阵写入均逐项回读。"""
+    """Create positioning and limit mates and check each matrix entry after writing."""
     from scripts.sw_connect import get_com_member as member,create_empty_dispatch_variant
     from scripts.sw_assembly import add_component,create_math_transform,get_component_feature_entity,get_assembly_entity,iter_feature_tree,select_entities_for_mate,add_mate5_checked
     model=session.new_assembly(template); components={}
     progress={'stage':'inserting_components','completed_roles':[],'completed_mates':[],'next_mate':None,'checkpoints':[]}
     def journal():
-        """@brief 每次 COM 调用前记录下一步；不能将进度记录当作成功证据。"""
+        """Log the next COM action before execution. Progress alone cannot prove success."""
         write_json(output/'assembly_progress.json',progress)
     def checkpoint(stage):
-        """@brief 独立原生副本保留装配现场；禁止覆盖已有 CAD，最终验收仍重新回读。"""
+        """Preserve intermediate native copies and read final evidence from disk."""
         path=output/'checkpoints'/f'{stage}.SLDASM';path.parent.mkdir(exist_ok=True)
-        if path.exists() or not session.save(model=model,file_path=str(path)):raise RuntimeError('装配检查点保存失败: '+stage)
+        if path.exists() or not session.save(model=model,file_path=str(path)):raise RuntimeError('Assembly checkpoint save failed: '+stage)
         progress['checkpoints'].append(str(path));progress['stage']=stage;journal()
     journal()
     for role,i in spec['instances'].items():
         c=add_component(model,str(output/'parts'/f"{i['part']}.SLDPRT"),sw=session.sw)
-        if c is None: raise RuntimeError('组件插入失败: '+role)
+        if c is None: raise RuntimeError('Component insertion failed: '+role)
         c.ComponentReference=role; model.ClearSelection2(True)
-        if not c.Select4(False,create_empty_dispatch_variant(),False): raise RuntimeError('组件选择失败')
+        if not c.Select4(False,create_empty_dispatch_variant(),False): raise RuntimeError('Component selection failed')
         member(model,'UnfixComponent'); desired=transform(i); c.Transform2=create_math_transform(session.sw,desired)
         actual=list(member(member(c,'Transform2'),'ArrayData'))
-        if len(actual)!=16 or not all(near(a,b,1e-10) for a,b in zip(actual,desired)): raise RuntimeError('组件初始放置失败')
+        if len(actual)!=16 or not all(near(a,b,1e-10) for a,b in zip(actual,desired)): raise RuntimeError('Initial component placement failed')
         if i['fixed']:
             model.ClearSelection2(True); c.Select4(False,create_empty_dispatch_variant(),False); member(model,'FixComponent')
         components[role]=c
@@ -439,7 +439,7 @@ def create_assembly(session,output,spec,template):
                 if member(surface,'IsCylinder'):
                     p=list(member(surface,'CylinderParams'))
                     if near(p[0]*1000,x,.001) and near(abs(p[5]),1,1e-6) and near(p[6]*2000,spec['guide_hole_diameter_mm'] if 'guide' in spec['parts'][spec['instances'][role]['part']] else spec['parts']['rod']['diameter'],.001): faces.append(face)
-        if len(faces)!=1: raise RuntimeError('导向圆柱面不唯一: '+role)
+        if len(faces)!=1: raise RuntimeError('Expected one guide cylinder face for '+role)
         return get_assembly_entity(c,faces[0])
     for wanted in mate_contract(spec):
         progress['stage']='creating_mates';progress['next_mate']=wanted['name'];journal()
@@ -452,9 +452,9 @@ def create_assembly(session,output,spec,template):
             distance=wanted.get('distance_mm',0)/1000,flip=wanted.get('flip',False),lock_rotation=False,
             distance_upper=wanted.get('maximum_mm',wanted.get('distance_mm',0))/1000,
             distance_lower=wanted.get('minimum_mm',wanted.get('distance_mm',0))/1000)
-        if mate is None: raise RuntimeError('Mate 返回空')
+        if mate is None: raise RuntimeError('Mate returned no feature')
         added=[f for f,_ in iter_feature_tree(model) if member(f,'Name') not in before and str(member(f,'GetTypeName2')).startswith('Mate') and member(f,'GetTypeName2')!='MateGroup']
-        if len(added)!=1: raise RuntimeError('Mate 特征无法唯一关联')
+        if len(added)!=1: raise RuntimeError('Cannot uniquely identify the new mate')
         added[0].Name=wanted['name']; print('Mate: '+wanted['name'],flush=True)
         progress['completed_mates'].append(wanted['name']);journal()
     progress['next_mate']=None;checkpoint('mates_created')
@@ -462,7 +462,7 @@ def create_assembly(session,output,spec,template):
 
 
 def native_snapshot(model,light=False,contacts=False):
-    """@brief 真实依赖、组件、Mate 和干涉回读；工况轻量模式不省略碰撞计算。"""
+    """Read dependencies, components, mates and interference for every pose."""
     from scripts.sw_connect import get_com_member as member
     from scripts.sw_assembly import inspect_native_mates,iter_feature_tree
     from scripts.sw_measure import inspect_interference
@@ -487,15 +487,15 @@ def native_snapshot(model,light=False,contacts=False):
 
 
 def move_slider(model,components,sw,role,z,persist_mate=False,inject_fault=False):
-    """@brief 真实求解请求及限位 Mate 当前值持久化；所有工况仍验证重建后的实际位姿。
+    """Persist requested limit mate values and verify actual poses after rebuilding.
 
-    @details 修改 Distance 可自动扩界，正常入口只接受固化规格内工况；故障入口显式保留真实扩界和穿透证据。
-    不把此静态工况控制宣称为自由拖动或接触动力学，不直接写 Transform2 模拟配合。
+    Changing Distance can widen the limits. Permit this only in fault tests and record the actual penetration.
+    These static checks do not certify free dragging or contact dynamics.
     """
     from scripts.sw_connect import get_com_member as member,create_empty_dispatch_variant
     from scripts.sw_assembly import create_math_transform,iter_feature_tree
     spec=load_spec();low,mid,high=spec['travel_mm'][role]
-    if persist_mate and not inject_fault and not low<=z<=high:raise ValueError('正常工况禁止越出固化行程')
+    if persist_mate and not inject_fault and not low<=z<=high:raise ValueError('A normal case must stay inside the specified travel limits')
     c=components[role]; target=list(member(member(c,'Transform2'),'ArrayData')); target[11]=z/1000
     t=create_math_transform(sw,target); readback=list(member(t,'ArrayData'))
     success=bool(member(c,'SetTransformAndSolve2',t));update={}
@@ -517,18 +517,18 @@ def move_slider(model,components,sw,role,z,persist_mate=False,inject_fault=False
 
 
 def travel_checks(model,components,sw,spec):
-    """@brief 九个真实组合；每个工况独立重建、读配合、计算穿透及有意接触。"""
+    """Rebuild all nine poses and measure mates, interference and intended contact."""
     rows=[]
     for left,right in itertools.product(spec['travel_mm']['slider_left'],spec['travel_mm']['slider_right']):
         requests=[move_slider(model,components,sw,'slider_left',left,True),move_slider(model,components,sw,'slider_right',right,True)]
         row={'left_mm':left,'right_mm':right,'requests':requests,'solver_success':all(r['solver_success'] for r in requests),'snapshot':native_snapshot(model,light=True,contacts=True)}
-        rows.append(row); print(f'行程工况: left={left}, right={right}, 原生穿透={row["snapshot"]["interference"]["interference_count"]}',flush=True)
+        rows.append(row); print(f'Travel case left={left}, right={right}, native interferences={row["snapshot"]["interference"]["interference_count"]}',flush=True)
     move_slider(model,components,sw,'slider_left',-40,True); move_slider(model,components,sw,'slider_right',22,True)
     return rows
 
 
 def fault_controls(model,components,sw,spec):
-    """@brief 真实越限请求、Mate 抑制和穿透控制；只在自有文档操作并恢复。"""
+    """Test overtravel and mate suppression only on owned documents and restore them."""
     import pythoncom
     from win32com.client import VARIANT
     from scripts.sw_connect import get_com_member as member
@@ -547,11 +547,11 @@ def fault_controls(model,components,sw,spec):
             result['physical_overtravel'].append(physical)
     feature=next(f for f,_ in iter_feature_tree(model) if member(f,'Name')=='slider_left_travel_limit')
     empty=VARIANT(pythoncom.VT_EMPTY,None)
-    if not feature.SetSuppression2(0,1,empty): raise RuntimeError('限位 Mate 抑制失败')
+    if not feature.SetSuppression2(0,1,empty): raise RuntimeError('Failed to suppress the limit mate')
     try:
         member(model,'ForceRebuild3',False); suppressed=native_snapshot(model,light=True)
     finally:
-        if not feature.SetSuppression2(1,1,empty): raise RuntimeError('限位 Mate 恢复失败')
+        if not feature.SetSuppression2(1,1,empty): raise RuntimeError('Failed to restore the limit mate')
         member(model,'ForceRebuild3',False)
     request=move_slider(model,components,sw,'slider_left',-3,True,True)
     collision={'request':request,'snapshot':native_snapshot(model,light=True)}
@@ -562,7 +562,7 @@ def fault_controls(model,components,sw,spec):
 
 
 def run_cad(output,report):
-    """@brief 复用 Session 和既有安全清理，生命周期不改变 Core 只适配终态的事实。"""
+    """Reuse session cleanup and pass only the terminal result to the core."""
     import pythoncom
     from scripts.sw_session import SolidWorksSession
     from scripts.sw_connect import get_com_member as member,get_sw_version,find_template
@@ -570,25 +570,24 @@ def run_cad(output,report):
     from scripts.sw_part import clear_sketch_selection_cache
     from scripts.sw_review import run_review
     from scripts.sw_delivery import export_assembly_bom_csv
-    from apps.desktop.cad_workbench.engineering_orchestrator import build_engineering_plan
     s=load_spec(); write_json(output/'spec.json',s)
-    plan=build_engineering_plan('夹爪机械保持、公差及九组合行程；原生装配、BOM、STEP；排除驱动、同步、Motion 和载荷').to_dict()
+    plan={'task': 'Gripper retention, tolerances and nine travel cases with a native assembly, BOM and STEP file'}
     plan['execution_scope']={'core_scope':'terminal_adaptation_only','manufacturing_release':False,
         'implemented':['native_parts','native_mates','nine_static_states','BOM','STEP','review'],
-        'excluded':['自由拖动认证','接触动力学','同步运动','驱动','载荷','Motion Study']}; write_json(output/'engineering_plan.json',plan)
+        'excluded':['free dragging validation','contact dynamics','synchronization','drive','loads','Motion Study']}; write_json(output/'engineering_plan.json',plan)
     prior=solidworks_processes(); report['processes_before']=prior
-    if prior is None or prior: raise RuntimeError('BLOCKED: 已有或未知 SolidWorks 进程，保留用户实例')
+    if prior is None or prior: raise RuntimeError('BLOCKED: Existing or unknown SOLIDWORKS process state. Preserve user sessions.')
     session=None; model=None; components={}; pid=None; owned=False; pythoncom.CoInitialize()
     try:
         session=SolidWorksSession(version=2026,wait_seconds=report['runtime_config']['connect_timeout_seconds'],visible=True,max_documents=20)
         report.update(connection=session.connection_info,version=get_sw_version(session.sw))
         pid=int(member(session.sw,'GetProcessID')); report['process_created_at']=process_created_at(pid)
-        owned=session.connection_info.get('started_by_cad_studio') is True and pid not in prior
-        if not owned or report['version']['year']!=2026 or list(member(session.sw,'GetDocuments') or []): raise RuntimeError('BLOCKED: 无法证明独占实例')
+        owned=session.connection_info.get('started_by_automation') is True and pid not in prior
+        if not owned or report['version']['year']!=2026 or list(member(session.sw,'GetDocuments') or []): raise RuntimeError('BLOCKED: Cannot prove exclusive instance ownership')
         report['resolved_templates']={}
         for kind in ('part','assembly'):
             path=report['runtime_config'][kind+'_template'] or find_template(session.sw,kind)
-            if not path or not Path(path).is_file(): raise RuntimeError('BLOCKED: 缺少原生模板')
+            if not path or not Path(path).is_file(): raise RuntimeError('BLOCKED: Missing native template')
             report['resolved_templates'][kind]={'path':str(path),'sha256':sha256_file(Path(path))}
         create_parts(session,output,report,s)
         model,components=create_assembly(session,output,s,report['resolved_templates']['assembly']['path'])
@@ -597,12 +596,12 @@ def run_cad(output,report):
         report['built']=native_snapshot(model); write_json(output/'built.json',report['built'])
         report['tolerance_report']=tolerance_contract(s); write_json(output/'tolerance_report.json',report['tolerance_report'])
         path=output/f'{CASE_ID}.SLDASM'
-        if path.exists() or not session.save(model=model,file_path=str(path)): raise RuntimeError('装配保存失败')
+        if path.exists() or not session.save(model=model,file_path=str(path)): raise RuntimeError('Assembly save failed')
         previous.close_test_documents(session,output); model=None; components={}; gc.collect()
         model=session.open(str(path),silent=True); report['reopened']=native_snapshot(model); write_json(output/'reopened.json',report['reopened'])
         export_assembly_bom_csv(model,output/'bom.csv'); step=output/f'{CASE_ID}.step'
-        if step.exists() or not session.export(model=model,output_path=str(step)): raise RuntimeError('STEP 导出失败')
-        if not step.read_text(encoding='ascii',errors='replace').lstrip().startswith('ISO-10303-21;'): raise RuntimeError('STEP 文件头无效')
+        if step.exists() or not session.export(model=model,output_path=str(step)): raise RuntimeError('STEP export failed')
+        if not step.read_text(encoding='ascii',errors='replace').lstrip().startswith('ISO-10303-21;'): raise RuntimeError('Invalid STEP header')
         report['review'],report['review_path']=run_review(model,output/'review',basename=CASE_ID,views=VIEWS,expected_outputs=[str(path),str(step),str(output/'bom.csv')])
         previous.close_test_documents(session,output); model=None; gc.collect()
         model=session.open(str(step),silent=True); report['step_reopened']=previous.neutral_snapshot(model); write_json(output/'step_reopened.json',report['step_reopened'])
@@ -624,7 +623,7 @@ def run_cad(output,report):
 
 
 def main(argv=None):
-    """@brief 进入已验证的双状态/证据/五轮/退出码共用壳。"""
+    """Run the shared acceptance and evidence checks."""
     return harness.main(sys.modules[__name__],argv)
 
 

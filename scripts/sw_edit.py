@@ -71,7 +71,7 @@ def iter_features(model):
 
 
 def feature_dimensions(model, feature, limit=200):
-    """@brief 读取单个特征的全部显示尺寸名称与当前值。"""
+    """Read displayed dimension names and current values for a single feature."""
     entries = []
     try:
         dimension = get_com_member(feature, "GetFirstDisplayDimension")
@@ -106,7 +106,7 @@ def feature_dimensions(model, feature, limit=200):
 
 
 def list_feature_dimensions(model, feature_name, limit=200):
-    """@brief 仅列出指定特征的尺寸，用于创建后立即返回可编辑参数名。"""
+    """Return editable dimension names for a selected feature after creation."""
     for feature in iter_features(model):
         if str(get_com_member(feature, "Name") or "") == feature_name:
             return feature_dimensions(model, feature, limit=limit)
@@ -114,7 +114,7 @@ def list_feature_dimensions(model, feature_name, limit=200):
 
 
 def list_dimensions(model, limit=200):
-    """@brief 按特征树顺序列出全部可编辑尺寸（本地化名称，按名称去重）。"""
+    """List unique localized names of editable dimensions in feature tree order."""
     limit = max(1, int(limit))
     dimensions = []
     seen = set()
@@ -148,20 +148,20 @@ def find_feature(model, name):
 
 
 def delete_feature(model, name, *, allow_sketch=True):
-    """@brief 只删除指定特征，保留其他特征与尺寸；用于局部返修。"""
+    """Delete the specified feature while preserving unrelated features and dimensions."""
     name = str(name or "").strip()
     if not name:
-        raise ValueError("feature_name 不能为空")
+        raise ValueError("feature_name must not be empty.")
     feature = find_feature(model, name)
     if feature is None:
-        raise LookupError(f"找不到特征: {name}")
+        raise LookupError(f"Feature not found: {name}")
     feature_type = _feature_type(feature)
     if feature_type in _FOLDER_TYPES:
-        raise ValueError(f"拒绝删除系统文件夹或基准: {name} ({feature_type})")
+        raise ValueError(f"Refusing to delete a system folder or reference geometry: {name} ({feature_type})")
     if feature_type == "ProfileFeature" and not allow_sketch:
-        raise ValueError(f"拒绝删除草图特征: {name}；如需删除请显式允许草图")
+        raise ValueError(f"Refusing to delete a sketch feature: {name}. Sketch deletion requires explicit authorization.")
     if feature_type not in _DELETABLE_TYPES and feature_type != "ProfileFeature":
-        raise ValueError(f"不支持自动删除该特征类型: {name} ({feature_type})")
+        raise ValueError(f"Automatic deletion is unsupported for feature type {name} ({feature_type})")
 
     bodies_before = _body_count(model)
     features_before = _feature_count(model)
@@ -187,7 +187,7 @@ def delete_feature(model, name, *, allow_sketch=True):
             )
         )
     if not selected:
-        raise RuntimeError(f"无法选中特征: {name}")
+        raise RuntimeError(f"Could not select feature: {name}")
 
     deleted = bool(model.EditDelete())
     model.ClearSelection2(True)

@@ -1,4 +1,4 @@
-"""@brief P0-2.1 离线合成故障；不得计入真实 CAD 或复制到真机证据目录。"""
+"""Synthetic gripper travel checks. Keep fixtures separate from native evidence."""
 import copy
 import csv
 import itertools
@@ -14,7 +14,7 @@ from golden_workflow_support import evidence_paths,load_runtime_config
 
 
 def snapshot(output,left=-40,right=22):
-    """@brief 明确离线构造的几何/组件/配合数据，仅测试验收器拒绝错误的能力。"""
+    """Construct offline geometry, component and mate data for rejection checks."""
     spec=case.load_spec(); poses=case.positions_for(left,right,spec)
     components=[{'role':role,'id':index,'name':role,'path':str(output/'parts'/(i['part']+'.SLDPRT')),'file_exists':True,
         'file_sha256':'OFFLINE','fixed':i['fixed'],'suppression':2,'constrained_status':2 if role.startswith(('slider_','finger_')) else 3,'transform':poses[role]}
@@ -45,7 +45,7 @@ def snapshot(output,left=-40,right=22):
 
 
 def request(role,target,actual=None,persist=True):
-    """@brief 合成请求保留原始位姿，故障测试会故意破坏这些字段。"""
+    """Keep requested poses available for deliberate mutations."""
     t=case.transform(case.load_spec()['instances'][role],target); a=list(t)
     if actual is not None:a[11]=actual/1000
     wanted=next(m for m in case.mate_contract() if m['name']==role+'_travel_limit')
@@ -57,7 +57,7 @@ def request(role,target,actual=None,persist=True):
 
 
 def report_fixture(output,pid=1234,seal=False):
-    """@brief 所有非真实字节只写 pytest 临时目录，并由真实 Core 生成终态 trace。"""
+    """Write fixtures only inside pytest temporary directories and record a core trace."""
     spec=case.load_spec(); native=snapshot(output); parts={}
     for name,p in spec['parts'].items():
         contract=case.part_contract(name,spec); bosses=len(p.get('bosses',[])) or (3 if 'head_diameter' in p else 1)
@@ -69,7 +69,7 @@ def report_fixture(output,pid=1234,seal=False):
         parts[name]={'built':copy.deepcopy(snap),'reopened':copy.deepcopy(snap)}
     report={'evidence_origin':'offline_synthetic_fixture','case_id':case.CASE_ID,'output_dir':str(output),'trace_run_id':'offline_'+output.name,
         'backend':'real-solidworks-2026','mock':False,'version':{'year':2026},'process_created_at':'2026-10-26T00:00:00+00:00','processes_before':{},
-        'connection':{'process_id':pid,'actual_version':2026,'requested_version':2026,'started_by_cad_studio':True},
+        'connection':{'process_id':pid,'actual_version':2026,'requested_version':2026,'started_by_automation':True},
         'runtime_config':load_runtime_config(case_id=case.CASE_ID),'runtime_diagnostics':{'status':'pass','blocked_reasons':[],
             'checks':dict.fromkeys(('windows','python_64_bit','pythoncom','win32com','comtypes'),True)},
         'cleanup':{'status':'pass','owned_pid':pid,'remaining_documents':0,'exit_requested':True,'processes_after':{},'errors':[]},

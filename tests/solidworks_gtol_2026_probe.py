@@ -1,4 +1,4 @@
-"""SW2026 新版 GTol 原生对象隔离探针，不构成完整工程图验收。"""
+"""Probe native GTol objects in SOLIDWORKS 2026. Full drawing acceptance requires separate checks."""
 from pathlib import Path
 import json
 import sys
@@ -17,7 +17,7 @@ def main():
         model = session.new_drawing()
         symbol = get_com_member(model, "InsertGtol")
         if symbol is None:
-            raise RuntimeError("无法插入 GTol")
+            raise RuntimeError("Could not insert a GTol annotation.")
         print("format", get_com_member(symbol, "GetFormat"), "convertible", get_com_member(symbol, "CanConvertFormat"), flush=True)
         if get_com_member(symbol, "CanConvertFormat"):
             print("conversion", get_com_member(symbol, "ConvertFormat"), flush=True)
@@ -43,7 +43,7 @@ def main():
             except Exception as error:
                 print("error", index, repr(error), flush=True)
         if not session.save(model, str(path)):
-            raise RuntimeError("保存探针工程图失败")
+            raise RuntimeError("Could not save the probe drawing.")
         session.close(model=model)
         model = session.open(str(path), read_only=True, silent=True)
         view = get_com_member(model, "GetFirstView")
@@ -60,7 +60,7 @@ def main():
             view = get_com_member(view, "GetNextView")
         print("reopened frames", found, flush=True)
         if xml not in found:
-            raise AssertionError("GTol XML 未在重开后完整回读")
+            raise AssertionError("GTol XML was incomplete after reopening.")
         print(json.dumps({"path": str(path)}), flush=True)
 
 

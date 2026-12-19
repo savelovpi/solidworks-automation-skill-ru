@@ -1,4 +1,4 @@
-"""实体身份层回归测试：面 PID 采集、曲面语义、GLB/映射写出、毫米回退。"""
+"""Check Sw identity regression."""
 import json
 import struct
 import sys
@@ -169,8 +169,8 @@ def tri(*points):
 def build_model():
     plane_tris = tri((0, 0, 0), (0.1, 0, 0), (0.1, 0.05, 0))
     cylinder_tris = tri((0, 0, 0), (0.004, 0, 0), (0, 0.004, 0))
-    face1 = FakeFace(b"\x01\x02\x03\x04", FakeSurface("plane"), "凸台-拉伸1", plane_tris, [v * 1000 for v in plane_tris])
-    face2 = FakeFace(b"\x05\x06", FakeSurface("cylinder", [0.03, 0.01, 0.0, 0, 0, 1, 0.004]), "凸台-拉伸1", cylinder_tris, None)
+    face1 = FakeFace(b"\x01\x02\x03\x04", FakeSurface("plane"), "Boss-Extrude1", plane_tris, [v * 1000 for v in plane_tris])
+    face2 = FakeFace(b"\x05\x06", FakeSurface("cylinder", [0.03, 0.01, 0.0, 0, 0, 1, 0.004]), "Boss-Extrude1", cylinder_tris, None)
     face1.next = face2
     return FakeModel([face1])
 
@@ -195,7 +195,7 @@ def test_collect_identity_records_pid_feature_and_surface():
     assert identity["faceCount"] == 2
     faces = identity["faces"]
     assert faces[0]["pid"] == "01020304"
-    assert faces[0]["feature"] == "凸台-拉伸1"
+    assert faces[0]["feature"] == "Boss-Extrude1"
     assert faces[0]["surface"] == "plane"
     assert faces[1]["surface"] == "cylinder"
     assert faces[1]["surfaceParams"] == pytest.approx([0.03, 0.01, 0.0, 0, 0, 1, 0.004])
@@ -247,7 +247,7 @@ def test_export_identity_writes_glb_and_mapping(tmp_path):
 
 def assembly_part(path="E:/cad/part1.sldprt"):
     part = FakeModel([
-        FakeFace(b"\x11", FakeSurface("cylinder", [0, 0, 0, 0, 0, 1, 0.004]), "凸台-拉伸1",
+        FakeFace(b"\x11", FakeSurface("cylinder", [0, 0, 0, 0, 0, 1, 0.004]), "Boss-Extrude1",
                  tri((0, 0, 0), (0.01, 0, 0), (0, 0.01, 0))),
     ])
     part.path = path

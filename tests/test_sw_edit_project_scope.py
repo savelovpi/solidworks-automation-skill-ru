@@ -58,33 +58,33 @@ class FakeModel:
 
 def test_list_dimensions_dedupes_absorbed_sketch_dimensions_and_skips_folders():
     sketch = FakeFeature(
-        "草图1",
+        '\u8349\u56fe1',
         "ProfileFeature",
-        [FakeDisplayDimension("D1@草图1"), FakeDisplayDimension("D2@草图1")],
+        [FakeDisplayDimension("D1@Sketch1"), FakeDisplayDimension("D2@Sketch1")],
     )
     extrude = FakeFeature(
-        "凸台-拉伸1",
+        "Boss-Extrude1",
         "Extrusion",
         [
-            FakeDisplayDimension("D1@凸台-拉伸1"),
-            FakeDisplayDimension("D1@草图1"),
+            FakeDisplayDimension("D1@Boss-Extrude1"),
+            FakeDisplayDimension("D1@Sketch1"),
         ],
     )
-    folder = FakeFeature("实体", "SolidBodyFolder", [FakeDisplayDimension("D1@草图1")])
+    folder = FakeFeature("solid body", "SolidBodyFolder", [FakeDisplayDimension("D1@Sketch1")])
     sketch._next = extrude
     extrude._next = folder
     model = FakeModel(
         [sketch, extrude, folder],
-        {"D1@草图1": 60.0, "D2@草图1": 40.0, "D1@凸台-拉伸1": 8.0},
+        {"D1@Sketch1": 60.0, "D2@Sketch1": 40.0, "D1@Boss-Extrude1": 8.0},
     )
 
     result = list_dimensions(model)
 
     assert result["truncated"] is False
     assert [item["name"] for item in result["dimensions"]] == [
-        "D1@草图1",
-        "D2@草图1",
-        "D1@凸台-拉伸1",
+        "D1@Sketch1",
+        "D2@Sketch1",
+        "D1@Boss-Extrude1",
     ]
     assert result["dimensions"][2]["value_mm"] == 8.0
 

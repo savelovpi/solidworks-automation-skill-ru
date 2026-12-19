@@ -1,4 +1,4 @@
-"""变更闭环计划与复核包测试（无 COM）。"""
+"""Check Sw regen guard regression."""
 import sys
 from pathlib import Path
 
@@ -12,10 +12,10 @@ def impact(**overrides):
     payload = {
         "status": "changed",
         "specShaChanged": False,
-        "reasons": [{"code": "HOLE_CHANGED", "severity": "review", "message": "1 个孔变化"}],
-        "holes": [{"pid": "p", "feature": "凸台-拉伸1", "radiusChanged": True, "moved": True,
+        "reasons": [{"code": "HOLE_CHANGED", "severity": "review", "message": "1 hole change"}],
+        "holes": [{"pid": "p", "feature": "Boss-Extrude1", "radiusChanged": True, "moved": True,
                    "beforeRadiusMm": 4, "afterRadiusMm": 5}],
-        "featuresAffected": ["凸台-拉伸1"],
+        "featuresAffected": ["Boss-Extrude1"],
         "affectedViews": ["front"],
         "affectedOutputs": [],
     }
@@ -27,7 +27,7 @@ def structure_diff():
     return {
         "status": "changed", "counts": {"dimension_modified": 1},
         "changes": [{"kind": "dimension_modified", "id": "D1@v1", "detail": {"fields": [{"field": "value_mm", "before": 8, "after": 10}]}}],
-        "affectedViews": ["工程图视图1"], "manualReviewRequired": True,
+        "affectedViews": ["Drawing View1"], "manualReviewRequired": True,
     }
 
 
@@ -58,7 +58,7 @@ def test_review_package_collects_all_evidence():
     assert "structure" in types and "pdf_page" in types and "pdf_text" in types
     text_items = [item for item in package["reviewItems"] if item["type"] == "pdf_text"]
     assert {(item["change"], item["text"]) for item in text_items} == {("added", "16"), ("removed", "12")}
-    assert "尺寸变化: 1" in package["structureSummaryMarkdown"]
+    assert "Dimensions changed: 1" in package["structureSummaryMarkdown"]
     assert package["regenerated"]["pdf"] == "a.pdf"
 
 

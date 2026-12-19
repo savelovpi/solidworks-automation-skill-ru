@@ -17,9 +17,7 @@ import pytest
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 
-# MCP 服务端在导入时读取运行模式。发布默认是 search（精简发现），而既有回归
-# 针对的是完整工具面和逐工具行为，这里显式固定成 full，避免默认值变化悄悄
-# 改变这些测试的语义；发现模式本身在 test_mcp_discovery.py 里单独覆盖。
+
 os.environ.setdefault("SW_MCP_DISCOVERY", "full")
 os.environ.setdefault("SW_MCP_APPROVAL", "client")
 os.environ.setdefault(
@@ -132,7 +130,7 @@ class FakeModel:
 @pytest.fixture
 def cut_model(monkeypatch):
     """Fake model with FeatureCut4 call recording and sketch selection bypassed."""
-    # 仅切除测试加载 Windows 后端，纯 core/eval 测试无需导入 COM。
+    # Only cut tests load Windows backends; pure core/eval tests need no COM imports.
     from scripts import sw_part
 
     model = FakeModel()

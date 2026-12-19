@@ -1,8 +1,4 @@
-"""电机扭矩核验：手算锚点 + 物理等价/符号/退化分支 + 判定语义。纯函数，无需 SolidWorks。
-
-锚点来自事先手算的完整算例（水平丝杠轴：m=50kg, μ=0.1, 导程10mm, η=0.9, 行程500mm, v=0.5m/s, a=2m/s²,
-丝杠 ⌀20×600 钢, 转子惯量 0.5e-4 kg·m²）。平动负载的加速力经传动效率换算，常量独立按公式计算。
-"""
+"""Check Drive sizing regression."""
 from __future__ import annotations
 
 import math
@@ -16,7 +12,7 @@ G = 9.80665
 
 def _screw_spec(**over):
     spec = {
-        "id": "X轴",
+        "id": "X axis",
         "load": {"mass_kg": 50, "incline_deg": 0, "friction_coeff": 0.1},
         "motion": {"distance_mm": 500, "max_speed_mm_s": 500, "accel_mm_s2": 2000, "dwell_s": 0, "round_trip": False},
         "transmission": {"type": "lead_screw", "lead_mm": 10, "efficiency": 0.9, "screw_diameter_mm": 20, "screw_length_mm": 600},
@@ -41,14 +37,13 @@ def test_hand_computed_anchors():
 
 def test_decel_torque_is_negative_regeneration_and_peak_uses_abs():
     r = ds.compute_drive(_screw_spec())
-    decel = next(p for p in r["phases"] if p["name"].endswith("减速"))
-    assert decel["torque_nm"] == pytest.approx(-0.245933, rel=1e-4)  # 回馈近似值
+    decel = next(p for p in r["phases"] if p["name"].endswith("deceleration"))
+    assert decel["torque_nm"] == pytest.approx(-0.245933, rel=1e-4)
     assert r["t_peak_nm"] == pytest.approx(max(abs(p["torque_nm"]) for p in r["phases"]))
 
 
 def test_belt_equivalent_to_screw_when_radius_equals_lead_over_2pi():
-    """物理等价：丝杠导程 p ≡ 皮带轮半径 r=p/2π，且效率相同、不计丝杠自身惯量 -> 转矩/惯量/转速必须一致。
-    两条完全不同的代码路径，是对公式与单位换算的独立检验。"""
+    """Check Belt equivalent to screw when radius equals lead over 2pi."""
     p_mm = 10.0
     screw = _screw_spec(transmission={"screw_diameter_mm": None, "screw_length_mm": None})
     screw["transmission"].pop("screw_diameter_mm"); screw["transmission"].pop("screw_length_mm")
@@ -60,7 +55,7 @@ def test_belt_equivalent_to_screw_when_radius_equals_lead_over_2pi():
 
 
 def test_gear_ratio_reflection_laws():
-    """减速比 i：电机轴转矩 ∝ 1/(i·η_g)，折算惯量 ∝ 1/i²，转速 ∝ i。"""
+    """Check Gear ratio reflection laws."""
     base = ds.compute_drive(_screw_spec(motor={"rotor_inertia_kgm2": 1e-9}))
     geared = ds.compute_drive(_screw_spec(transmission={"gear_ratio": 4.0, "gear_efficiency": 0.8}, motor={"rotor_inertia_kgm2": 1e-9}))
     assert geared["t_static_forward_nm"] == pytest.approx(base["t_static_forward_nm"] / (4.0 * 0.8), rel=1e-9)
@@ -69,23 +64,23 @@ def test_gear_ratio_reflection_laws():
 
 
 def test_triangular_profile_when_distance_too_short():
-    prof = ds.motion_profile(distance_m=0.05, max_speed_m_s=0.5, accel_m_s2=2.0)  # 加速到0.5需0.0625m>0.025
+    prof = ds.motion_profile(distance_m=0.05, max_speed_m_s=0.5, accel_m_s2=2.0)
     assert prof["triangular"] is True
     assert prof["v_peak"] == pytest.approx(math.sqrt(2.0 * 0.05))
     assert prof["t_cruise"] == 0.0
     assert prof["t_move"] == pytest.approx(2 * prof["v_peak"] / 2.0)
-    # 位移守恒：对称三角形总位移 = v_peak * t_move / 2
+
     assert prof["v_peak"] * prof["t_move"] / 2.0 == pytest.approx(0.05)
 
 
 def test_trapezoid_displacement_conservation():
     prof = ds.motion_profile(0.5, 0.5, 2.0)
-    distance = prof["v_peak"] * (prof["t_move"] + prof["t_cruise"]) / 2.0  # 梯形面积
+    distance = prof["v_peak"] * (prof["t_move"] + prof["t_cruise"]) / 2.0
     assert distance == pytest.approx(0.5)
 
 
 def test_vertical_return_gravity_assists():
-    """竖直轴：正向克服重力，返程重力助力 -> 返程静态转矩小于正向，且（忽略摩擦时）符号相反。"""
+    """Check Vertical return gravity assists."""
     spec = _screw_spec(load={"incline_deg": 90, "friction_coeff": 0.0}, motion={"round_trip": True})
     r = ds.compute_drive(spec)
     assert r["t_static_forward_nm"] > 0 > r["t_static_return_nm"]
@@ -94,20 +89,20 @@ def test_vertical_return_gravity_assists():
 
 
 def test_friction_opposes_motion_in_both_directions():
-    r = ds.compute_drive(_screw_spec(motion={"round_trip": True}))  # 水平：只有摩擦
+    r = ds.compute_drive(_screw_spec(motion={"round_trip": True}))
     assert r["t_static_forward_nm"] == pytest.approx(r["t_static_return_nm"], rel=1e-12)
     assert r["t_static_forward_nm"] > 0
 
 
 def test_dwell_without_brake_holds_gravity_only_on_inclined_axis():
     horiz = ds.compute_drive(_screw_spec(motion={"dwell_s": 1.0}))
-    dwell_h = next(p for p in horiz["phases"] if p["name"].endswith("驻留"))
+    dwell_h = next(p for p in horiz["phases"] if p["name"].endswith("dwell"))
     assert dwell_h["torque_nm"] == pytest.approx(0.0, abs=1e-12)
     vert = ds.compute_drive(_screw_spec(load={"incline_deg": 90}, motion={"dwell_s": 1.0}))
-    dwell_v = next(p for p in vert["phases"] if p["name"].endswith("驻留"))
+    dwell_v = next(p for p in vert["phases"] if p["name"].endswith("dwell"))
     assert dwell_v["torque_nm"] > 0
     braked = ds.compute_drive(_screw_spec(load={"incline_deg": 90}, motion={"dwell_s": 1.0}, motor={"has_brake": True}))
-    assert next(p for p in braked["phases"] if p["name"].endswith("驻留"))["torque_nm"] == 0.0
+    assert next(p for p in braked["phases"] if p["name"].endswith("dwell"))["torque_nm"] == 0.0
 
 
 def test_kgcm2_inertia_unit():
@@ -131,9 +126,6 @@ def test_missing_sections_rejected():
         ds.compute_drive({"load": {"mass_kg": 1}})
 
 
-# ---- 判定语义 ----
-
-
 def _motor(**kw):
     base = {"peak_torque_nm": 1.5, "rated_torque_nm": 0.64, "rated_speed_rpm": 3000, "max_speed_rpm": 5000, "rotor_inertia_kgm2": 0.5e-4}
     base.update(kw)
@@ -147,7 +139,7 @@ def _ids(out):
 def test_plausible_torque_still_requires_review_and_reports_margin():
     out = ds.evaluate_drive(_screw_spec(motor=_motor()))
     c = _ids(out)
-    # 峰值 0.419352×1.5 ≤ 1.5，仍需核对未建模的反向效率。
+
     assert c["DRC-DRV-001"]["status"] == "info" and c["DRC-DRV-001"]["margin_pct"] == pytest.approx((1.5 - 0.419352 * 1.5) / 1.5 * 100, abs=0.05)
     assert c["DRC-DRV-002"]["status"] == "info"
     assert c["DRC-DRV-003"]["status"] == "pass"
@@ -167,7 +159,7 @@ def test_overspeed_fails_and_above_rated_warns():
 
 
 def test_inertia_ratio_thresholds_and_profile_override():
-    heavy = _screw_spec(load={"mass_kg": 400}, motor=_motor())   # 惯量比显著增大
+    heavy = _screw_spec(load={"mass_kg": 400}, motor=_motor())
     out = ds.evaluate_drive(heavy)
     ratio = out["result"]["inertia_ratio"]
     assert ratio > 10 and _ids(out)["DRC-DRV-004"]["status"] == "fail"
@@ -193,11 +185,11 @@ def test_missing_rotor_inertia_does_not_pass_torque_checks():
 
 def test_missing_motor_data_gives_info_not_pass():
     spec = _screw_spec()
-    spec["motor"] = {}   # 显式清空（辅助函数是“合并”语义，传 {} 会保留默认值，测不到缺数据路径）
+    spec["motor"] = {}
     out = ds.evaluate_drive(spec)
     c = _ids(out)
     assert c["DRC-DRV-001"]["status"] == "info" and c["DRC-DRV-002"]["status"] == "info"
-    assert c["DRC-DRV-004"]["status"] == "info"  # 缺转子惯量：不能当作通过
+    assert c["DRC-DRV-004"]["status"] == "info"
 
 
 def test_safety_factor_override_flips_result():

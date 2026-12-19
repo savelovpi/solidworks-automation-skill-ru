@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "1.0",
+  "sourceModel": "C:/CAD/Projects/Bracket/Bracket.sldprt",
+  "documentType": "part",
+  "standard": "ESKD",
+  "projection": "first_angle",
+  "paperSize": "A3",
+  "views": {
+    "front": {},
+    "top": {},
+    "right": {}
+  },
+  "outputs": {
+    "slddrw": true,
+    "pdf": true,
+    "report": true
+  }
+}

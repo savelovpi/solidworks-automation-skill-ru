@@ -3,25 +3,30 @@
   "title": "SolidWorks Engineering DrawingSpec",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "sourceModel", "documentType", "standard", "projection", "paperSize", "views", "outputs"],
+  "required": ["schemaVersion", "sourceModel", "documentType", "paperSize", "views", "outputs"],
   "if": { "required": ["documentType"], "properties": { "documentType": { "enum": ["assembly", "sheet_metal"] } } },
   "then": { "required": ["modelSizeMm"] },
+  "allOf": [
+    {
+      "if": { "properties": { "standard": { "const": "ESKD" } } },
+      "then": { "properties": { "projection": { "const": "first_angle" } } }
+    }
+  ],
   "properties": {
     "schemaVersion": { "const": "1.0" },
     "sourceModel": { "type": "string", "minLength": 1 },
     "documentType": { "enum": ["part", "assembly", "sheet_metal"] },
-    "standard": { "enum": ["GB_T", "ISO"] },
-    "projection": { "enum": ["first_angle", "third_angle"] },
+    "standard": { "enum": ["ESKD", "ISO"], "default": "ESKD" },
+    "projection": { "enum": ["first_angle", "third_angle"], "default": "first_angle" },
     "paperSize": { "enum": ["A4", "A3", "A2", "A1", "A0"] },
     "modelSizeMm": {
-      "description": "模型坐标系 X/Y/Z 方向的外形尺寸，单位毫米。零件省略时由受控出图包回读。",
+      "description": "Bounding dimensions X, Y, Z in model coordinates (mm). For parts, the drawing package can measure these values.",
       "type": "array",
       "minItems": 3,
       "maxItems": 3,
       "items": { "type": "number", "exclusiveMinimum": 0 }
     },
     "insertModelDimensions": { "type": "boolean" },
-    "templateCandidates": { "type": "array", "items": { "type": "string" } },
     "views": {
       "type": "object",
       "required": ["front"],
@@ -60,7 +65,7 @@
     "professionalAnnotations": { "$ref": "#/$defs/professionalAnnotations" },
     "titleBlock": { "type": "object" },
     "notes": { "type": "array", "items": { "type": "string" } },
-    "bom": { "type": "object" },
+    "bom": { "type": "object", "not": { "required": ["templatePath"] } },
     "sheetMetal": { "type": "object" },
     "modelEvidence": { "type": "string" },
     "outputs": {

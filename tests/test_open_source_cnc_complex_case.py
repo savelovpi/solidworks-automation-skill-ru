@@ -1,4 +1,5 @@
-"""@brief 开源复杂 CNC 案例的离线来源与门槛测试。"""
+"""Offline checks for the local reference STEP file and topology requirements."""
+
 
 from __future__ import annotations
 
@@ -20,10 +21,11 @@ SPEC.loader.exec_module(MODULE)
 
 
 def test_pinned_manifest_contains_commit_hash_and_attribution() -> None:
-    """@brief 网络案例必须固定提交、哈希、许可和署名。"""
     case = MODULE.load_case(MANIFEST)
 
-    assert case["commit"] in case["download_url"]
+    assert "download_url" not in case
+    assert case["commit"] == "b342740f9b9ecc63dab5855bab3b9fdf3e3e3488"
+    assert case["sha256"] == "25e3fbc171f13e1a96258ab084b2d8134a737ebd34098a312e297344481af348"
     assert len(case["sha256"]) == 64
     assert case["license"] == "CC BY 3.0"
     assert "FreeCAD" in case["attribution"]
@@ -31,41 +33,50 @@ def test_pinned_manifest_contains_commit_hash_and_attribution() -> None:
     assert case["advanced_operation"]["widths_mm"] == [0.2, 0.4]
 
 
-def test_cached_source_is_verified_without_network(tmp_path, monkeypatch) -> None:
-    """@brief 已缓存源文件也必须逐字节校验 SHA-256。"""
-    content = b"ISO-10303-21; pinned fixture"
-    destination = tmp_path / "fixture.step"
-    destination.write_bytes(content)
-    case = {
-        "download_url": "https://raw.githubusercontent.com/owner/repo/" + "a" * 40 + "/fixture.step",
-        "sha256": hashlib.sha256(content).hexdigest(),
-        "commit": "a" * 40,
-        "license": "CC BY 3.0",
-        "attribution": "fixture",
-    }
+def test_local_source_is_required_and_only_checked(tmp_path, monkeypatch, capsys):
+    import socket
 
-    def reject_network(*args, **kwargs):
-        """@brief 缓存路径不得请求网络，即使清单来源合法。"""
-        pytest.fail("读取有效缓存时意外请求网络")
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("Offline verification must not use a network or CAD session")
 
-    monkeypatch.setattr(MODULE, "read_https_response", reject_network)
-    evidence = MODULE.fetch_pinned_source(case, destination)
+    monkeypatch.setattr(socket, "socket", unexpected_call)
+    monkeypatch.setattr(MODULE, "run_solidworks_case", unexpected_call)
+    with pytest.raises(SystemExit):
+        MODULE.main([])
+    source = tmp_path / "demo.step"
+    with pytest.raises(FileNotFoundError):
+        MODULE.main(["--source", str(source)])
+    source.write_bytes(b"fixture")
+    with pytest.raises(ValueError, match="hash mismatch"):
+        MODULE.main(["--source", str(source)])
+    case = MODULE.load_case(MANIFEST)
+    case["sha256"] = hashlib.sha256(source.read_bytes()).hexdigest()
+    monkeypatch.setattr(MODULE, "load_case", lambda _: case)
+    assert MODULE.main(["--source", str(source)]) == 0
+    assert "source_verified" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == [source]
+    monkeypatch.setattr(MODULE, "MAX_SOURCE_BYTES", 1)
+    with pytest.raises(ValueError, match="size limit"):
+        MODULE.verify_local_source(case, source)
 
-    assert evidence["source"] == "cache"
-    assert evidence["bytes"] == len(content)
+
+@pytest.mark.parametrize("key", ["commit", "sha256", "attribution", "source_path", "license"])
+def test_missing_provenance_is_rejected(key):
+    case = MODULE.load_case(MANIFEST)
+    del case[key]
+    with pytest.raises(ValueError, match=key):
+        MODULE._validate_case_payload(case)
 
 
 def test_complexity_gate_rejects_empty_or_simplified_models() -> None:
-    """@brief 单实体条件不能掩盖面边数量过低的错误导入。"""
     assert MODULE.topology_is_complex({"solids": 1, "faces": 40, "edges": 98, "vertices": 64})
     assert not MODULE.topology_is_complex({"solids": 1, "faces": 6, "edges": 12, "vertices": 8})
     assert not MODULE.topology_is_complex({"solids": 2, "faces": 40, "edges": 98, "vertices": 64})
 
 
 def test_expected_source_topology_rejects_drift() -> None:
-    """@brief 固定案例不能只满足下限，还必须匹配声明的精确拓扑。"""
     case = {"expected_source_topology": {"solids": 1, "faces": 40, "edges": 98}}
     MODULE.assert_expected_source_topology(case, {"solids": 1, "faces": 40, "edges": 98})
 
-    with pytest.raises(RuntimeError, match="拓扑漂移"):
+    with pytest.raises(RuntimeError, match="topology mismatch"):
         MODULE.assert_expected_source_topology(case, {"solids": 1, "faces": 39, "edges": 98})

@@ -1,4 +1,4 @@
-"""@brief P0-2 离线合成证据故障注入；不启动 CAD，不计入任何真实验收统计。"""
+"""Synthetic gripper assembly checks. Offline fixtures never count as native runs."""
 import copy
 import csv
 import json
@@ -13,11 +13,11 @@ from golden_workflow_support import evidence_paths,load_runtime_config
 
 
 def synthetic_report(output,pid=1234):
-    """@brief 构造明确标注为离线测试用途的输入，用于攻击验收判定而非冒充真机。"""
+    """Construct clearly identified offline acceptance fixtures."""
     spec=case.load_spec()
     report={'case_id':case.CASE_ID,'output_dir':str(output),'trace_run_id':'offline_'+output.name,
         'backend':'real-solidworks-2026','mock':False,'version':{'year':2026},
-        'connection':{'process_id':pid,'actual_version':2026,'requested_version':2026,'started_by_cad_studio':True},
+        'connection':{'process_id':pid,'actual_version':2026,'requested_version':2026,'started_by_automation':True},
         'process_created_at':'2026-10-26T00:00:00+00:00','processes_before':{},
         'runtime_config':load_runtime_config(case_id=case.CASE_ID),
         'runtime_diagnostics':{'status':'pass','blocked_reasons':[],
@@ -92,19 +92,19 @@ def synthetic_report(output,pid=1234):
 
 
 def math_pi():
-    """@brief 离线几何夹具使用标准数学常数。"""
+    """Use standard mathematical constants for the synthetic geometry."""
     import math
     return math.pi
 
 
 def evidence_fixture(output,pid=1234):
-    """@brief 写入合成测试文件；这些字节不是 CAD，不得放入真实运行证据目录。"""
+    """Keep synthetic files outside native evidence directories."""
     output.mkdir(parents=True)
     report=synthetic_report(output,pid)
     report['artifact_baseline']=harness.capture_artifact_baseline(output)
     for key in evidence_paths(case.CASE_ID,report['trace_run_id']) | case.extra_evidence():
         if key.startswith('trace/'):
-            continue  # trace 必须由真实 Core 终态适配生成，不能预填占位文本。
+            continue  # Let the core produce the trace from the recorded terminal state.
         path=output/key; path.parent.mkdir(parents=True,exist_ok=True)
         path.write_text('OFFLINE SYNTHETIC FIXTURE',encoding='utf-8')
     for snapshot in (report['built'],report['reopened']):
@@ -195,7 +195,7 @@ def test_assembly_config_cannot_weaken_mounting_case(tmp_path):
 
 @pytest.mark.parametrize('fault',['core_terminal','trace_run','bom_csv','ledger'])
 def test_rehash_cannot_hide_wrong_terminal_trace_or_delivery(tmp_path,fault):
-    """@brief 改写并重新计算清单仍必须检查语义，不能仅验证哈希。"""
+    """Verify semantics even after the manifest has been regenerated."""
     output=tmp_path/'run-01'; report=evidence_fixture(output)
     if fault=='core_terminal':
         report['execution_core']['status']='completed'
@@ -222,7 +222,7 @@ def test_rehash_cannot_hide_wrong_terminal_trace_or_delivery(tmp_path,fault):
 
 
 def test_expected_block_requires_five_and_preserves_existing_outputs(tmp_path):
-    """@brief 参数门禁在任何 CAD 副作用前执行；已有目录不覆盖。"""
+    """Validate CLI options and preserve existing directories before starting CAD."""
     with pytest.raises(SystemExit): case.main(['--output',str(tmp_path/'new'),'--expected-terminal','blocked'])
     assert not (tmp_path/'new').exists()
     (tmp_path/'existing').mkdir()
@@ -230,7 +230,7 @@ def test_expected_block_requires_five_and_preserves_existing_outputs(tmp_path):
 
 
 def test_native_transform_requires_double_array_and_exact_readback():
-    """@brief 回归首轮真实 Z 偏移空写入；编组类型或回读不符必须拒绝。"""
+    """Reject incorrectly marshaled or unreadable Z translation requests."""
     from scripts.sw_assembly import create_math_transform
     import pythoncom
     class Math:
@@ -249,7 +249,7 @@ def test_native_transform_requires_double_array_and_exact_readback():
 
 
 def test_cached_success_cannot_replace_actual_six_axis_request(tmp_path):
-    """@brief 空写入、未发出旋转请求或返回错误姿态都不能算约束方向验证。"""
+    """Require actual rotation requests and valid resulting poses."""
     report=synthetic_report(tmp_path/'offline')
     probes=report['motion_probes']
     assert case.motion_evidence_valid(probes,case.load_spec())
@@ -258,7 +258,7 @@ def test_cached_success_cannot_replace_actual_six_axis_request(tmp_path):
 
 
 def test_projection_may_slide_z_but_cannot_admit_rotation(tmp_path):
-    """@brief 回归真实求解器投影：允许自由轴移动，严格拒绝已发现的额外绕 Z 转动。"""
+    """Allow translation along the free axis and reject additional rotation about Z."""
     report=synthetic_report(tmp_path/'offline')
     probes=report['motion_probes']
     ry=next(p for p in probes if p['role']=='slider_left' and p['mode']=='ry')
@@ -270,7 +270,7 @@ def test_projection_may_slide_z_but_cannot_admit_rotation(tmp_path):
 
 
 def test_suite_does_not_launch_another_instance_after_cleanup_failure(tmp_path,monkeypatch):
-    """@brief 即使缓存验收写着 passed，异常清理也必须停止后续实例启动。"""
+    """Stop on cleanup failure even if cached acceptance passed."""
     calls=[]
     def failed_case(_case,output,*args):
         calls.append(output)

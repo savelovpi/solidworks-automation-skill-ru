@@ -1,82 +1,26 @@
-# SolidWorks VibeCAD
+# SOLIDWORKS VibeCAD
 
-`solidworks-vibecad` 是 `solidworks-automation` 仓库里的参数化设计规划子技能，用来把自然语言机械设计需求转换为结构化设计计划、制造规则检查、SolidWorks API 执行摘要和审查门禁。
+This offline planner handles a four-hole motor mount. It produces JSON and Markdown. It does not open a CAD application. Read the [skill](SKILL.md) before reviewing a plan.
 
-## 为什么放在子技能里
+## Supported English inputs
 
-这个方向的价值不在于临时生成宏，而在于把重复机械设计沉淀成可复用工程资产：
+| Detail | Example |
+| --- | --- |
+| Plate in length, width, thickness order | `120 x 80 x 10 mm` |
+| Four clearance holes | `M6` |
+| Centered through bore | `28 mm shaft bore` or `centre bore 28 mm` |
+| Outer corners and top chamfer | `R8 C1.5` |
+| Optional side pockets | `two side pockets` or `no pockets` |
 
-```text
-行业知识库 + 参数 schema + 提示词模板 + 稳定 API 封装 + 自动审查
-```
+The template assumes 10 mm mounting margins. Missing sizes become proposals in the assumptions list. Coarse fasteners M3, M4, M5, M6, M8, M10 and M12 have example clearances. Review sizes and fit with the designer. Tapped holes and mixed fasteners need a separate plan. The parser only recognizes a limited vocabulary and can miss unrecognized constraints.
 
-因此它应该作为 SolidWorks 自动化大仓库的一部分，和 CNC 圆角/倒角、螺纹孔、装配、MCP 等能力并列管理。
+## Offline utilities for a human reviewer
 
-## 当前能力
-
-- 从自然语言需求生成参数化设计计划 JSON。
-- 内置 M3-M12 攻丝底孔、通孔、CNC 圆角/倒角、最小壁厚等规则。
-- 给 LLM 提供严格规划提示词，避免直接输出不稳定宏。
-- 生成 SolidWorks API 执行摘要，明确每一步对应父技能的哪个稳定封装。
-- 生成审查门禁，要求保存、导出、多视角预览和 review report。
-
-## 目录
+From this directory, choose unused output paths in a writable project folder. The utilities refuse to replace existing files.
 
 ```text
-solidworks-vibecad/
-├── SKILL.md
-├── README.md
-├── manifest.yaml
-├── knowledge/
-│   └── manufacturing_rules.yaml
-├── prompts/
-│   └── solidworks_parametric_planner.md
-├── schemas/
-│   └── design_plan.schema.json
-├── scripts/
-│   ├── plan_from_brief.py
-│   └── sw_execution_outline.py
-├── examples/
-│   ├── motor_mount_brief.txt
-│   ├── motor_mount_plan.json
-│   └── motor_mount_execution.md
-└── references/
-    └── vibecad-roadmap.md
+python scripts/plan_from_brief.py --brief-file examples/motor_mount_brief.txt --out draft.json
+python scripts/sw_execution_outline.py --plan draft.json --out checklist.md
 ```
 
-## 快速运行
-
-在 `solidworks-automation` 仓库根目录执行：
-
-```powershell
-py subskills\solidworks-vibecad\scripts\plan_from_brief.py `
-  --brief-file subskills\solidworks-vibecad\examples\motor_mount_brief.txt `
-  --out subskills\solidworks-vibecad\examples\motor_mount_plan.json
-
-py subskills\solidworks-vibecad\scripts\sw_execution_outline.py `
-  --plan subskills\solidworks-vibecad\examples\motor_mount_plan.json `
-  --out subskills\solidworks-vibecad\examples\motor_mount_execution.md
-```
-
-## 示例输出
-
-示例需求会识别：
-
-- 底板：`90 x 60 x 8 mm`
-- 固定孔：`M5` 螺丝通孔，通孔直径 `5.5 mm`
-- 中心孔：`22 mm`
-- 外轮廓圆角：`R6`
-- 顶边倒角：`C1`
-- 审查：`SLDPRT + STEP + parameters_json + review_report_json + isometric_preview`
-
-## 下一步
-
-优先把 `cnc_mount` 执行器接到父技能：
-
-1. 读取 `design_plan.json`。
-2. 调用 `sw_preflight.py`。
-3. 使用 `SolidWorksSession()` 新建零件。
-4. 按计划创建底板、孔、口袋、圆角、倒角。
-5. 保存 `SLDPRT` 并导出 `STEP`。
-6. 运行 `sw_review.run_review()`。
-7. 不通过时按计划里的 `risk_register` 降级重试。
+The [plan schema](schemas/design_plan.schema.json) describes design intent. The CNC generator has a separate parameter format. Map dimensions explicitly and retain every unresolved decision.

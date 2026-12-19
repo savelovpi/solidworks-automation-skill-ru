@@ -1,9 +1,4 @@
-"""
-工程图结构 Diff：对比两版 inspect_drawing_structure 结果，输出可复核的变更清单。
-
-匹配键：视图按 name；尺寸按 name（无 name 时按 view+value+kind 组合）；注释按
-owner_view+text。位置变化以包围盒左上角毫米偏移判定（默认 1mm 阈值）。
-"""
+"""Compare two snapshots of the native drawing structure and report changes by view, dimension and note."""
 from __future__ import annotations
 
 import argparse
@@ -56,7 +51,7 @@ def diff_structures(
     *,
     position_tolerance_mm: float = DEFAULT_POSITION_TOLERANCE_MM,
 ) -> dict[str, Any]:
-    """@brief 对比两版结构快照，返回 added/removed/modified 变更清单。"""
+    """Find added, removed and modified items between two drawing snapshots."""
     changes: list[dict[str, Any]] = []
 
     def view_key(view: Mapping[str, Any]) -> str:
@@ -101,7 +96,7 @@ def diff_structures(
             dim.get("type", dim.get("kind")),
         )
 
-    # SolidWorks 尺寸名可能随视图会话变化；同视图+同值+同类型视为改名而非增删。
+    # Dimension names can change across sessions. A matching view, type and value indicate a rename.
     for removed in sorted(removed_keys):
         signature = dimension_signature(before_dims[removed])
         match = next((added for added in sorted(added_keys) if dimension_signature(after_dims[added]) == signature), None)
@@ -111,7 +106,7 @@ def diff_structures(
             changes.append({"kind": "dimension_modified", "id": match,
                             "detail": {"view": after_dims[match].get("view"),
                                        "fields": [{"field": "name", "before": removed, "after": match}]}})
-    # 回退：同一视图同一类型若各只剩一个，视为同一尺寸的改名+改值。
+    # A unique remaining pair with the same view and type can indicate both a name and a value change.
     def view_type_bucket(dim: Mapping[str, Any]):
         return (dim.get("view"), dim.get("type", dim.get("kind")))
 
@@ -130,7 +125,7 @@ def diff_structures(
             removed, added = removed_list[0], added_list[0]
             old, new = before_dims[removed], after_dims[added]
             tag = dimension_tag(old)
-            # 只对同名前缀（如 D1@… → D1@…）做改名配对，避免把无关增删合并。
+            # Match only identical dimension prefixes to avoid joining unrelated additions and removals.
             if not tag or tag != dimension_tag(new):
                 continue
             fields = [{"field": "name", "before": removed, "after": added}]
@@ -193,26 +188,26 @@ def diff_structures(
 
 
 def summarize_markdown(impact: Mapping[str, Any]) -> str:
-    """@brief 生成人读的变更摘要（中文，供复核记录/PR 描述）。"""
+    """Summarize structural changes in Markdown for review."""
     lines = []
     for name, count in sorted((impact.get("counts") or {}).items()):
         label = {
-            "view_added": "新增视图", "view_removed": "删除视图", "view_modified": "视图变化",
-            "dimension_added": "新增尺寸", "dimension_removed": "删除尺寸", "dimension_modified": "尺寸变化",
-            "note_added": "新增注释", "note_removed": "删除注释",
+            "view_added": "Views added", "view_removed": "Views removed", "view_modified": "Views changed",
+            "dimension_added": "Dimensions added", "dimension_removed": "Dimensions removed", "dimension_modified": "Dimensions changed",
+            "note_added": "Notes added", "note_removed": "Notes removed",
         }.get(name, name)
         lines.append(f"- {label}: {count}")
     if impact.get("affectedViews"):
-        lines.append("- 受影响视图: " + "、".join(impact["affectedViews"]))
+        lines.append("- Affected views: " + ", ".join(impact["affectedViews"]))
     if not lines:
-        return "结构无变化。"
+        return "No structural changes."
     lines.append("")
-    lines.append("| 类型 | 对象 | 变化 |")
+    lines.append("| Type | Object | Change |")
     lines.append("| --- | --- | --- |")
     for item in impact.get("changes") or []:
         detail = item.get("detail", {})
         if "fields" in detail:
-            text = "；".join(
+            text = ", ".join(
                 f"{field['field']}: {field.get('before')} → {field.get('after')}"
                 for field in detail["fields"]
             )
@@ -223,7 +218,7 @@ def summarize_markdown(impact: Mapping[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="工程图结构 Diff")
+    parser = argparse.ArgumentParser(description="Drawing structure comparison")
     parser.add_argument("--before", type=Path, required=True)
     parser.add_argument("--after", type=Path, required=True)
     parser.add_argument("--out", type=Path)

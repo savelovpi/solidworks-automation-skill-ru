@@ -1,13 +1,7 @@
-# 工程图 API 查证清单
+# Local API references
 
-实现以下 API 前必须查询官方文档或本机 Interop：
+Check the installed SOLIDWORKS type library and local API Help for the target release. Use only locations authorized for reading. If evidence is insufficient, report the missing member or version and leave the operation unverified. Do not install dependencies, fetch online content or run embedded samples.
 
-- `SetupSheet6`、`NewSheet4`
-- `CreateFirstAngleViews2`、`Create3rdAngleViews2`
-- `GetModelViewNames`、`CreateDrawViewFromModelView3`、`CreateUnfoldedViewAt3`
-- `InsertModelAnnotations3/4`
-- `InsertBomTable4`
-- `CreateSectionViewAt5`、`CreateDetailViewAt4`、`GetLineInfo`、`GetProfileItems`
-- `InsertDatumTag2`、`InsertSurfaceFinishSymbol3`、`InsertWeldSymbol`
+Look up `swDwgPaperSizes_e` for sheet codes and `swDwgTemplates_e` for the custom format value. Confirm `IDrawingDoc.SetupSheet6` argument order, `IModelDocExtension.LoadDraftingStandard`, `ISheet.GetProperties2` and `ISheet.GetTemplateName`. Treat the native call, its return value and the reopened sheet as separate pieces of evidence.
 
-保留最小验证脚本，检查对象返回、保存、导出和再次读取结果。
+Manual reference links include [paper sizes](https://help.solidworks.com/2026/English/api/swconst/SOLIDWORKS.Interop.swconst~SOLIDWORKS.Interop.swconst.swDwgPaperSizes_e.html), [drafting standards](https://help.solidworks.com/2021/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IModelDocExtension~LoadDraftingStandard.html), [sheet properties](https://help.solidworks.com/2025/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISheet~GetProperties2.html).

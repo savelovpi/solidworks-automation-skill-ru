@@ -1,4 +1,6 @@
-"""SW2026 扩展 GD&T 原生矩阵：仅验证表达、持久关联和交付证据，不验证测试公差设计。"""
+"""Verify extended native GD&T, persistent links and exported files in SOLIDWORKS 2026.
+
+The test does not validate the suitability of the sample tolerances."""
 import argparse
 from copy import deepcopy
 import json
@@ -61,7 +63,7 @@ def extended_cases(base):
     add("datum_point", datums=[{"label": "A", "modifiers": {"situation": "point"}}])
     for library in ("asme", "gb"):
         add("library_" + library, {"symbolLibrary": library})
-    # 新语义同时进入复合后续层，不能只覆盖旧单框调用。
+    # Exercise these options in subsequent composite rows as well as single frames.
     add("composite_extended", datums=[{"common": ["A", "B"]}], labels=["B"])
     row = cases[-1][1]["geometricTolerances"][0]
     frame = {key: row.pop(key) for key in ("characteristic", "diameter", "tolerance", "datums")}
@@ -72,15 +74,15 @@ def extended_cases(base):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--source", type=Path, required=True, help="自建四孔板测试工程图")
+    parser.add_argument("--source", type=Path, required=True, help="Test drawing of a generated four-hole plate.")
     parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--only", nargs="*", help="只执行指定用例；默认执行全部")
-    parser.add_argument("--negative", action="store_true", help="追加缺失公共基准成员的真实前置阻断/源保护验证")
+    parser.add_argument("--only", nargs="*", help="Run the selected cases. Defaults to all cases.")
+    parser.add_argument("--negative", action="store_true", help="Also verify that a missing common datum member blocks the operation and preserves the source.")
     args = parser.parse_args()
     base = json.loads(args.plan.read_text(encoding="utf-8-sig"))
     cases = [(name, plan) for name, plan in extended_cases(base) if not args.only or name in args.only]
     if not cases or args.only and set(args.only) - {name for name, _ in cases}:
-        raise ValueError("用例名称无效")
+        raise ValueError("Invalid test case name.")
     for _, plan in cases:
         validate_plan(plan)
     output = Path(tempfile.mkdtemp(prefix="sw_gdt_extended_"))
@@ -100,7 +102,7 @@ def main():
             blocked_dir = output / "missing_member"
             result = annotate_copy(args.source, missing, blocked_dir)
             assert result["status"] == "blocked" and not result["outputs"], result
-            assert "不存在的基准" in result["error"], result
+            assert "missing datum" in result["error"], result
             assert not blocked_dir.exists() and _sha256(args.source) == digest
             assert sorted(str(get_com_member(doc, "GetPathName")) for doc in session._documents()) == before
             print("PASS negative_missing_member", flush=True)

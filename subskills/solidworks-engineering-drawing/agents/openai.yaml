@@ -1,0 +1,7 @@
+interface:
+  display_name: "SOLIDWORKS Engineering Drawings"
+  short_description: "Generate and review ESKD or ISO drawings"
+  default_prompt: "Use $solidworks-engineering-drawing to review a native drawing through local MCP and list any dimensions or template settings that still need confirmation."
+
+policy:
+  allow_implicit_invocation: false

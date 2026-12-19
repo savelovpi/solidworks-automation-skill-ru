@@ -1,4 +1,4 @@
-"""沉头/紧固 3D 配合审计（纯函数）的无 COM 回归测试。"""
+"""Check Fastener audit regression."""
 from __future__ import annotations
 
 import importlib.util
@@ -48,21 +48,21 @@ def test_parse_fastener_hole():
     assert h["head_type"] == "socket_cap"
     assert h["nominal_mm"] == 6.0
     assert h["sink_side"] == "front" and h["mating_side"] == "back"
-    # 无沉头返回 None
+
     assert fa.parse_fastener_hole({"id": "X", "parameters": {"diameter": 6}}) is None
 
 
 def test_invalid_counterbore_geometry():
     h = fa.parse_fastener_hole({"id": "C", "parameters": {"diameter": 10, "thread": "M6", "headType": "socket_cap", "counterbore": {"diameter": 9, "depth": 5, "side": "front"}, "matingSide": "back"}})
     checks = _ids(fa.audit_fastener_hole(h))
-    assert checks["DRC-CSK-001"]["status"] == "fail"  # 沉孔 9 <= 主孔 10
+    assert checks["DRC-CSK-001"]["status"] == "fail"
 
 
 def test_head_accommodation():
     small = fa.parse_fastener_hole({"id": "C", "parameters": {"diameter": 6.6, "thread": "M6", "headType": "socket_cap", "counterbore": {"diameter": 9, "depth": 5, "side": "front"}, "matingSide": "back"}})
     checks = _ids(fa.audit_fastener_hole(small))
     assert checks["DRC-CSK-002"]["status"] == "fail"   # 9 < 10.5
-    assert checks["DRC-CSK-003"]["status"] == "warning"  # 深度 5 < 头高 6
+    assert checks["DRC-CSK-003"]["status"] == "warning"
 
 
 def test_orientation_toward_mating_face_fails():
@@ -109,8 +109,8 @@ def test_counterbores_from_cylinders_pairs_coaxial():
     cyls = [
         {"diameter_mm": 6.6, "origin_mm": [10, 10, 5], "axis": [0, 0, 1]},
         {"diameter_mm": 11.0, "origin_mm": [10, 10, 1], "axis": [0, 0, 1]},
-        {"diameter_mm": 6.6, "origin_mm": [50, 10, 5], "axis": [0, 0, 1]},  # 无沉孔配对
-        {"diameter_mm": 8.0, "origin_mm": [80, 10, 5], "axis": [1, 0, 0]},  # 侧壁，滤除
+        {"diameter_mm": 6.6, "origin_mm": [50, 10, 5], "axis": [0, 0, 1]},
+        {"diameter_mm": 8.0, "origin_mm": [80, 10, 5], "axis": [1, 0, 0]},
     ]
     features = fa.counterbores_from_cylinders(cyls)
     assert len(features) == 1

@@ -1,4 +1,4 @@
-"""结构化自动落图的可执行契约与原生证据审查。"""
+"""Test structured drawing generation and verification of native annotations."""
 from contextlib import nullcontext
 from copy import deepcopy
 import json
@@ -14,11 +14,24 @@ from scripts.sw_gdt_annotation import build_gtol_xmls
 from scripts import sw_drawing_review
 
 
+@pytest.fixture
+def local_profile(tmp_path, monkeypatch):
+    sheet = tmp_path / "layout.slddrt"
+    sheet.touch()
+    drawing = tmp_path / "drawing.drwdot"
+    drawing.touch()
+    config = tmp_path / "templates.json"
+    config.write_text(json.dumps({"ESKD": {"drawing": drawing.name, "sheets": {"A3": sheet.name}}}), encoding="utf-8")
+    monkeypatch.setenv("SW_TEMPLATE_CONFIG", str(config))
+    monkeypatch.setenv("SW_PROJECT_ROOT", str(tmp_path))
+    return sheet
+
+
 def spec():
     edge = {"kind": "line", "startMm": [-40, 30, 20], "endMm": [-40, -30, 20]}
     frame = {"characteristic": "position", "tolerance": "0.2", "diameter": True,
              "datums": [{"label": "A", "materialCondition": "M"}]}
-    return {"schemaVersion": "1.0", "sourceModel": "C:/work/plate.sldprt", "documentType": "part", "standard": "GB_T",
+    return {"schemaVersion": "1.0", "sourceModel": "C:/work/plate.sldprt", "documentType": "part", "standard": "ESKD",
             "projection": "first_angle", "paperSize": "A3", "modelSizeMm": [80, 60, 20],
             "views": {"front": {}, "top": {}, "right": {}}, "insertModelDimensions": False,
             "requiredDimensions": [{"id": "HOLE", "kind": "diameter", "view": "front", "valueMm": 10, "positionMm": [275, 208],
@@ -60,7 +73,7 @@ def test_invalid_or_ambiguous_native_specs_block_before_com(change, tmp_path, mo
         value["requiredDimensions"][0]["positionMm"] = [500, 100]
     from scripts import sw_drawing_package
     def forbidden(*args, **kwargs):
-        raise AssertionError("无效计划不应连接 SolidWorks")
+        raise AssertionError("An invalid plan must not connect to SOLIDWORKS.")
     monkeypatch.setattr(sw_drawing_package, "SolidWorksSession", forbidden)
     result = sw_drawing_package.generate_package(value, tmp_path / "output")
     assert result["status"] == "blocked"
@@ -79,7 +92,7 @@ def test_rendered_number_cannot_mask_wrong_native_dimension_value():
     assert "valueMm" in mismatches
 
 
-def test_queued_output_collision_does_not_overwrite_existing_report(tmp_path, monkeypatch):
+def test_queued_output_collision_does_not_overwrite_existing_report(tmp_path, monkeypatch, local_profile):
     from scripts import sw_drawing_package as package
     value = spec()
     source = tmp_path / "plate.sldprt"
@@ -112,7 +125,7 @@ def test_queued_output_collision_does_not_overwrite_existing_report(tmp_path, mo
 
 
 @pytest.mark.parametrize("scenario", ["measured", "empty_body", "wrong_configuration", "wrong_source", "wrong_scale"])
-def test_package_measures_part_and_checks_reopened_view_references(scenario, tmp_path, monkeypatch):
+def test_package_measures_part_and_checks_reopened_view_references(scenario, tmp_path, monkeypatch, local_profile):
     from scripts import sw_drawing, sw_drawing_package as package, sw_review
 
     source = tmp_path / "plate.sldprt"
@@ -140,7 +153,7 @@ def test_package_measures_part_and_checks_reopened_view_references(scenario, tmp
     if scenario == "wrong_scale":
         views[2].ScaleRatio = (2, 1)
     drawing = SimpleNamespace(ForceRebuild3=lambda *_: True)
-    sheet = SimpleNamespace(GetViews=views, GetProperties2=(0, 0, 1, 1, 1, 0.42, 0.297, 0))
+    sheet = SimpleNamespace(GetViews=views, GetTemplateName=str(local_profile), GetProperties2=(8, 12, 1, 1, 1, 0.42, 0.297, 0))
     reopened = SimpleNamespace(GetPathName=str(drawing_path), GetCurrentSheet=sheet, Extension=object())
 
     def generate(doc, resolved_spec, *_args, **_kwargs):
@@ -154,9 +167,14 @@ def test_package_measures_part_and_checks_reopened_view_references(scenario, tmp
     def close(**_):
         del model.GetSaveFlag
 
+    def new_drawing(template_path, drawing_standard, paper_size):
+        assert drawing_standard == "ESKD" and paper_size == "A3"
+        assert template_path == str((tmp_path / "drawing.drwdot").resolve())
+        return drawing
+
     sw = SimpleNamespace(GetOpenDocumentByName=lambda path: reopened_model if Path(path) == source else None)
     session = SimpleNamespace(sw=sw, _documents=lambda: [], open=lambda path, **_: model if Path(path) == source else reopened,
-                              new_drawing=lambda: drawing, save=lambda *_: True, close=close)
+                              new_drawing=new_drawing, save=lambda *_: True, close=close)
     monkeypatch.setattr(package, "SolidWorksReadGuard", nullcontext)
     monkeypatch.setattr(package, "SolidWorksSession", lambda **_: nullcontext(session))
     monkeypatch.setattr(sw_drawing, "generate_drawing_from_spec", generate)

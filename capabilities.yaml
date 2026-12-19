@@ -1,578 +1,867 @@
 {
   "schema_version": "1.0",
   "verified_versions": {
-    "solidworks": ["2024", "2026"],
-    "autocad": ["2024"]
+    "solidworks": [
+      "2024",
+      "2026"
+    ]
   },
   "backend_schema_version": "1.0",
   "backend_catalog": {
     "solidworks-com-pywin32": {
       "language": "Python",
       "runtime": "out_of_process_automation",
-      "suitable_for": ["短生命周期宏式任务", "Automation 兼容接口", "可显式构造 VARIANT/SAFEARRAY 的参数"],
-      "limitations": ["不能调用官方标记为仅进程内非托管 C++ 的指针接口", "长期事件回调和复杂 UI 生命周期不作为首选"]
+      "suitable_for": [
+        "Short, macro-like tasks",
+        "Automation-compatible interfaces",
+        "Arguments with explicit VARIANT or SAFEARRAY construction"
+      ],
+      "limitations": [
+        "Cannot call pointer APIs restricted to in-process unmanaged C++.",
+        "Avoid for long-lived event callbacks or complex UI lifecycles."
+      ]
     },
     "solidworks-com-comtypes": {
       "language": "Python",
       "runtime": "out_of_process_automation",
-      "suitable_for": ["pywin32 封送失败时的独立 COM 封送回退", "Pack and Go 等 Automation 接口"],
-      "limitations": ["不是原生指针接口的替代品", "必须重新回读产物，不能把调用成功当作交付成功"]
+      "suitable_for": [
+        "Alternative COM marshaling when pywin32 cannot pass a value",
+        "Automation interfaces such as Pack and Go"
+      ],
+      "limitations": [
+        "Cannot replace a native pointer API.",
+        "Read back the output files to confirm that the requested operation succeeded."
+      ]
     },
     "solidworks-csharp-pia": {
       "language": "C#",
       "runtime": "out_of_process_managed",
-      "suitable_for": ["强类型 PIA 参数", "object/out 参数和 SAFEARRAY", "Python COM 封送交叉验证"],
-      "limitations": ["同样不能调用官方标记为仅进程内非托管 C++ 的接口", "进程外调用仍受 SolidWorks 主线程和版本行为约束"]
-    },
-    "solidworks-csharp-addin": {
-      "language": "C#",
-      "runtime": "in_process_managed_addin",
-      "suitable_for": ["事件订阅", "PropertyManagerPage", "TaskPane", "长期驻留 UI 回调"],
-      "limitations": ["需要注册、签名和受信任部署", "不替代仅支持非托管 C++ 的指针接口"]
+      "suitable_for": [
+        "Strongly typed Primary Interop Assembly (PIA) arguments",
+        "Object and out parameters and SAFEARRAY values",
+        "Independent checks of Python COM marshaling"
+      ],
+      "limitations": [
+        "Cannot call APIs restricted to in-process unmanaged C++.",
+        "Out-of-process automation still depends on the SOLIDWORKS main thread and installed version."
+      ]
     },
     "solidworks-native-cpp": {
       "language": "C++",
       "runtime": "in_process_unmanaged",
-      "suitable_for": ["官方限定的进程内 I* 指针接口", "大批量底层几何读取", "精确原生语义"],
-      "limitations": ["宿主崩溃风险最高，必须隔离、限定版本并真机回归", "不能绕过许可证、缺失加载项或 API 本身缺少的数据"]
+      "suitable_for": [
+        "I-prefixed pointer APIs restricted to in-process callers",
+        "Bulk reads of low-level geometry",
+        "Operations that require native API semantics"
+      ],
+      "limitations": [
+        "A native fault can terminate SOLIDWORKS. Isolate tests and repeat them on each supported release.",
+        "Native access cannot supply missing licenses, add-ins or data unavailable through the API."
+      ]
     },
     "solidworks-swbasic": {
       "language": "SWBasic/VBA",
       "runtime": "solidworks_main_thread_macro",
-      "suitable_for": ["切回 SolidWorks 主线程", "最小复现和兼容性诊断"],
-      "limitations": ["不能调用仅支持非托管 C++ 的指针接口", "不适合大型可维护执行器"]
-    },
-    "headless-occt-python": {
-      "language": "Python/C++ bindings",
-      "runtime": "headless_open_format",
-      "suitable_for": ["STEP/IGES/BREP/STL 等开放格式", "无 SolidWorks 环境的几何构造、检查和预览"],
-      "limitations": ["不能生成或验证原生 SLDPRT/SLDASM/SLDDRW 特征树语义"]
-    },
-    "autocad-dotnet": {
-      "language": "C#",
-      "runtime": "in_process_managed_plugin",
-      "suitable_for": ["AutoCAD 数据库事务", "原生 DWG 写入", "ActiveX 代理不稳定时的白名单命令"],
-      "limitations": ["需要与 AutoCAD 主版本匹配的托管引用和受信任插件部署"]
-    },
-    "external-solver-python": {
-      "language": "Python + solver native executable",
-      "runtime": "external_process",
-      "suitable_for": ["CalculiX/Elmer 输入生成、求解编排和结果审计"],
-      "limitations": ["需要求解器安装、材料/边界条件证据和工程师复核"]
+      "suitable_for": [
+        "Running a diagnostic on the SOLIDWORKS main thread",
+        "Minimal reproductions and compatibility checks"
+      ],
+      "limitations": [
+        "Cannot call pointer interfaces restricted to unmanaged C++.",
+        "Difficult to maintain for large automation workflows."
+      ]
     },
     "local-python": {
       "language": "Python",
       "runtime": "local_process",
-      "suitable_for": ["需求规划", "证据、DFM、清单和文件审计"],
-      "limitations": ["不凭文件元数据宣称专有 CAD 特征已经验证"]
+      "suitable_for": [
+        "Requirements analysis and planning",
+        "Checks of evidence, manufacturability, manifests and files"
+      ],
+      "limitations": [
+        "File metadata alone cannot verify a native CAD feature."
+      ]
     }
   },
   "operation_routes": [
     {
       "id": "solidworks_standard_automation",
-      "label": "SolidWorks 常规模型、装配、工程图和导出",
-      "capability_ids": ["part_and_features", "external_spur_gear_geometry", "holes_and_finishing", "assembly_and_mates", "drawing_dimension_insertion", "export_delivery"],
+      "label": "SOLIDWORKS parts, assemblies, drawings and exports",
+      "capability_ids": [
+        "part_and_features",
+        "external_spur_gear_geometry",
+        "holes_and_finishing",
+        "assembly_and_mates",
+        "drawing_dimension_insertion",
+        "export_delivery"
+      ],
       "candidates": [
-        {"backend": "solidworks-com-pywin32", "semantics": "exact_automation", "priority": 10},
-        {"backend": "solidworks-com-comtypes", "semantics": "exact_automation", "priority": 20},
-        {"backend": "solidworks-csharp-pia", "semantics": "exact_automation", "priority": 30}
+        {
+          "backend": "solidworks-com-pywin32",
+          "semantics": "exact_automation",
+          "priority": 10
+        },
+        {
+          "backend": "solidworks-com-comtypes",
+          "semantics": "exact_automation",
+          "priority": 20
+        },
+        {
+          "backend": "solidworks-csharp-pia",
+          "semantics": "exact_automation",
+          "priority": 30
+        }
       ],
       "review_required": true
     },
     {
       "id": "solidworks_typed_safearray",
-      "label": "显式 SAFEARRAY、BYREF 和 object/out 参数",
-      "capability_ids": ["parameter_updates", "custom_properties_and_bom", "pack_and_go", "motion_study"],
+      "label": "Explicit SAFEARRAY, BYREF, object and out parameters",
+      "capability_ids": [
+        "parameter_updates",
+        "custom_properties_and_bom",
+        "pack_and_go",
+        "motion_study"
+      ],
       "candidates": [
-        {"backend": "solidworks-com-pywin32", "semantics": "exact_automation", "priority": 10},
-        {"backend": "solidworks-com-comtypes", "semantics": "exact_automation", "priority": 20},
-        {"backend": "solidworks-csharp-pia", "semantics": "exact_automation", "priority": 30}
+        {
+          "backend": "solidworks-com-pywin32",
+          "semantics": "exact_automation",
+          "priority": 10
+        },
+        {
+          "backend": "solidworks-com-comtypes",
+          "semantics": "exact_automation",
+          "priority": 20
+        },
+        {
+          "backend": "solidworks-csharp-pia",
+          "semantics": "exact_automation",
+          "priority": 30
+        }
       ],
       "review_required": true
     },
     {
       "id": "solidworks_pointer_array_api",
-      "label": "官方仅支持进程内非托管 C++ 的 I* 指针数组接口",
-      "capability_ids": ["part_and_features", "assembly_and_mates", "drawings_and_bom", "pack_and_go"],
-      "examples": ["ISldWorks.IGetDocuments", "IModelDocExtension.IGetMassProperties", "IModelDocExtension.IListExternalFileReferences", "ISldWorks.IGetDocumentDependencies2", "IModelDoc2.IGetConfigurationNames"],
+      "label": "I-prefixed pointer array APIs restricted to in-process unmanaged C++",
+      "capability_ids": [
+        "part_and_features",
+        "assembly_and_mates",
+        "drawings_and_bom",
+        "pack_and_go"
+      ],
+      "examples": [
+        "ISldWorks.IGetDocuments",
+        "IModelDocExtension.IGetMassProperties",
+        "IModelDocExtension.IListExternalFileReferences",
+        "ISldWorks.IGetDocumentDependencies2",
+        "IModelDoc2.IGetConfigurationNames"
+      ],
       "candidates": [
-        {"backend": "solidworks-com-pywin32", "semantics": "automation_equivalent", "priority": 10},
-        {"backend": "solidworks-csharp-pia", "semantics": "automation_equivalent", "priority": 20},
-        {"backend": "solidworks-native-cpp", "semantics": "exact_native", "priority": 30}
+        {
+          "backend": "solidworks-com-pywin32",
+          "semantics": "automation_equivalent",
+          "priority": 10
+        },
+        {
+          "backend": "solidworks-csharp-pia",
+          "semantics": "automation_equivalent",
+          "priority": 20
+        },
+        {
+          "backend": "solidworks-native-cpp",
+          "semantics": "exact_native",
+          "priority": 30
+        }
       ],
       "review_required": true,
-      "notes": ["默认优先同名非 I 方法或 CreateMassProperty 等 Automation 替代接口；只有明确要求原始指针语义时才选择 C++"]
+      "notes": [
+        "Prefer the corresponding Automation method without the I prefix or an alternative such as CreateMassProperty. Reserve C++ for cases that require raw pointer semantics."
+      ]
     },
     {
       "id": "fillet_hold_lines_exact",
-      "label": "保持线圆角精确 ISetHoldLines 路径",
-      "capability_ids": ["holes_and_finishing"],
-      "candidates": [
-        {"backend": "solidworks-native-cpp", "semantics": "exact_native", "priority": 10}
+      "label": "Native ISetHoldLines for hold line fillets",
+      "capability_ids": [
+        "holes_and_finishing"
       ],
-      "diagnostic_backends": ["solidworks-swbasic", "solidworks-csharp-pia"],
+      "candidates": [
+        {
+          "backend": "solidworks-native-cpp",
+          "semantics": "exact_native",
+          "priority": 10
+        }
+      ],
+      "diagnostic_backends": [
+        "solidworks-swbasic",
+        "solidworks-csharp-pia"
+      ],
       "blocked_revisions": {
-        "34.1.1": "SW2026 SP1.1 已在 Python、C# PIA、SWBasic 和原生 C++ 交叉验证；原生 ISetHoldLines 仍触发宿主侧故障，禁止自动写入"
+        "34.1.1": "Upstream tests on SOLIDWORKS 2026 SP1.1 covered Python, C# PIA, SWBasic and native C++. Native ISetHoldLines still caused a host fault. Automated writes are blocked."
       },
       "review_required": true
     },
     {
-      "id": "solidworks_addin_ui_events",
-      "label": "事件、PropertyManagerPage 与 TaskPane",
-      "capability_ids": ["solidworks_addin_host"],
-      "candidates": [
-        {"backend": "solidworks-csharp-addin", "semantics": "exact_managed_addin", "priority": 10},
-        {"backend": "solidworks-native-cpp", "semantics": "exact_native_addin", "priority": 20}
-      ],
-      "review_required": true
-    },
-    {
       "id": "solidworks_configuration_family",
-      "label": "配置族读取、切换、创建和配置尺寸",
-      "capability_ids": ["configurations_and_design_tables", "parameter_updates"],
+      "label": "Reading, activating and creating configurations and setting their dimensions",
+      "capability_ids": [
+        "configurations_and_design_tables",
+        "parameter_updates"
+      ],
       "candidates": [
-        {"backend": "solidworks-com-pywin32", "semantics": "exact_automation", "priority": 10},
-        {"backend": "solidworks-csharp-pia", "semantics": "exact_automation", "priority": 20}
+        {
+          "backend": "solidworks-com-pywin32",
+          "semantics": "exact_automation",
+          "priority": 10
+        },
+        {
+          "backend": "solidworks-csharp-pia",
+          "semantics": "exact_automation",
+          "priority": 20
+        }
       ],
       "review_required": true,
-      "notes": ["必须使用 GetConfigurationNames 而不是仅支持非托管 C++ 的 IGetConfigurationNames"]
-    },
-    {
-      "id": "headless_open_geometry",
-      "label": "无 CAD 开放格式几何",
-      "capability_ids": ["headless_open_format_writing", "surface_modeling", "mold_tools"],
-      "candidates": [
-        {"backend": "headless-occt-python", "semantics": "open_format", "priority": 10}
-      ],
-      "review_required": true
-    },
-    {
-      "id": "autocad_native_database",
-      "label": "AutoCAD 原生数据库和 DWG 写入",
-      "capability_ids": ["autocad_basic_drafting", "autocad_dotnet_backend"],
-      "candidates": [
-        {"backend": "autocad-dotnet", "semantics": "exact_managed_plugin", "priority": 10}
-      ],
-      "review_required": true
-    },
-    {
-      "id": "external_fea",
-      "label": "外部有限元求解",
-      "capability_ids": ["simulation_and_fea"],
-      "candidates": [
-        {"backend": "external-solver-python", "semantics": "solver_native", "priority": 10}
-      ],
-      "review_required": true
-    },
-    {
-      "id": "drawing_exact_text_bounds",
-      "label": "工程图注解文字精确包围盒",
-      "capability_ids": ["drawings_and_bom"],
-      "candidates": [],
-      "blocked_reason": "IAnnotation 不提供精确文字包围盒；换语言不能补出 API 未暴露的数据，只能保守估算并人工目视复核",
-      "review_required": true
+      "notes": [
+        "Use GetConfigurationNames. IGetConfigurationNames is restricted to unmanaged C++."
+      ]
     },
     {
       "id": "solidworks_routing_native_authoring",
-      "label": "SolidWorks Routing 原生特征写入",
-      "capability_ids": ["routing"],
-      "candidates": [
-        {"backend": "solidworks-com-pywin32", "semantics": "exact_automation", "priority": 10},
-        {"backend": "solidworks-csharp-pia", "semantics": "exact_automation", "priority": 20}
+      "label": "Native SOLIDWORKS Routing feature creation",
+      "capability_ids": [
+        "routing"
       ],
-      "requires": ["SolidWorks Routing 加载项", "有效许可证"],
+      "candidates": [
+        {
+          "backend": "solidworks-com-pywin32",
+          "semantics": "exact_automation",
+          "priority": 10
+        },
+        {
+          "backend": "solidworks-csharp-pia",
+          "semantics": "exact_automation",
+          "priority": 20
+        }
+      ],
+      "requires": [
+        "SOLIDWORKS Routing add-in",
+        "Valid Routing license"
+      ],
       "review_required": true,
-      "notes": ["缺少加载项或许可证时，切换语言无效，必须 blocked"]
+      "notes": [
+        "Block native authoring if the add-in or license is missing. Changing the programming language cannot satisfy these requirements."
+      ]
     }
   ],
   "capabilities": [
     {
       "id": "open_helical_spring",
-      "label": "开放端等螺距弹簧实体",
+      "label": "Open-ended constant-pitch helical spring",
       "level": "pilot",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["仅 SW2026 SP1.1 两组尺寸和方向示例已验证", "开放端未并紧或磨平；中心线高度不等于实体自由高度；材料、刚度、强度、疲劳和制造要求需复核"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Upstream testing covered two examples with different sizes and winding directions on SOLIDWORKS 2026 SP1.1.",
+        "The ends are open and unground. Centerline height differs from free height. Review material, spring rate, strength, fatigue and production requirements."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "approximate_roller_sprocket",
-      "label": "近似滚子链链轮实体",
+      "label": "Approximate roller chain sprocket",
       "level": "pilot",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["仅 SW2026 SP1.1 的单个 17 齿示例验证过实体、轴孔、体积与重开", "齿廓为折线近似，未验证链条啮合、强度或标准；草图未完全参数化与约束，必须人工复核"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Upstream testing checked the body, bore, volume and reopened part for one 17-tooth example on SOLIDWORKS 2026 SP1.1.",
+        "The tooth profile uses line segments. Review chain engagement, strength and standards compliance. The sketch is only partially parameterized and constrained."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "assembly_rename_copy",
-      "label": "装配体改名副本",
+      "label": "Renamed assembly copies",
       "level": "pilot",
-      "backends": ["solidworks-com", "local-filesystem"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["仅单配置、完全解析组件及无外部引用的单实体非 Toolbox 零件；SW2026 已验证一组两层装配及一个重合配合", "仅在新目录创建副本，不修改源文件或更新外部使用位置；图纸、多配置、虚拟和压缩组件不支持，必须人工复核"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com",
+        "local-filesystem"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Limited to one configuration, fully resolved components and single-body parts outside Toolbox with no external references. Upstream SOLIDWORKS 2026 testing covered a two-level assembly with one coincident mate.",
+        "Create copies in a new directory and preserve source files and external references. Drawings, multiple configurations, virtual components and suppressed components require separate handling. Review the result manually."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "standalone_part_rename_copy",
-      "label": "独立零件改名副本",
+      "label": "Renamed standalone part copies",
       "level": "pilot",
-      "backends": ["solidworks-com", "local-filesystem"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["仅支持引用检查为空的单配置、单实体 SLDPRT；SW2026 SP1.1 两零件示例已验证", "只复制到新目录，保留源文件，不更新其他文件引用；检查不能证明不存在所有潜在引用"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com",
+        "local-filesystem"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Limited to single-configuration, single-body SLDPRT files whose reference checks return no dependencies. Upstream testing covered two parts on SOLIDWORKS 2026 SP1.1.",
+        "Copy into a new directory. Preserve the originals and leave references in other documents unchanged. The check cannot rule out every external reference."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "property_rename_preview",
-      "label": "基于文件属性的批量改名预览",
+      "label": "Batch rename preview using file properties",
       "level": "pilot",
-      "backends": ["solidworks-com", "local-filesystem"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["只生成计划，不执行文件重命名或更新外部引用", "SW2026 SP1.1 单零件文件级属性已验证；多配置、装配与图纸引用需后续验证"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com",
+        "local-filesystem"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Produces a plan only. Files and external references remain unchanged.",
+        "Upstream testing covered file-level properties on one part in SOLIDWORKS 2026 SP1.1. Multiple configurations and assembly and drawing references still need validation."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "displayed_dimension_tolerance_extraction",
-      "label": "已显示尺寸公差只读提取",
+      "label": "Read-only extraction of displayed dimension tolerances",
       "level": "pilot",
-      "backends": ["solidworks-com", "local-filesystem"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["仅 SW2026 SP1.1 零件线性尺寸和双向公差经过真机核对；角度、装配、图纸及其他版本仍需验证", "只遍历当前配置的已显示尺寸，不能声称覆盖隐藏尺寸和其他配置；输出必须人工复核"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com",
+        "local-filesystem"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Upstream testing covered linear part dimensions and bilateral tolerances in SOLIDWORKS 2026 SP1.1. Angular dimensions, assemblies, drawings and other releases still need verification.",
+        "Only displayed dimensions in the active configuration are included. Review hidden dimensions and other configurations separately."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "drilling_panel_analysis",
-      "label": "钻孔面板孔位与基准候选分析",
+      "label": "Drilled panel hole positions and candidate datums",
       "level": "pilot",
-      "backends": ["solidworks-com", "local-agent"],
-      "verified_versions": ["2026"],
-      "dependencies": ["python"],
-      "limitations": ["只验证过 SW2026 SP1.1 四孔矩形板；基准、孔型和公差由工程师确认", "候选规格不等于生成工程图，复杂面板和实际 GD&T/孔表落图未验证"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com",
+        "local-agent"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "python"
+      ],
+      "limitations": [
+        "Upstream testing covered one rectangular four-hole plate on SOLIDWORKS 2026 SP1.1. An engineer must confirm datums, hole types and tolerances.",
+        "The result is a proposed specification. Complex panels, native GD&T placement and hole tables still need verification."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "design_rule_audit",
-      "label": "中性文档设计规则与电机选型初筛",
+      "label": "Design rule checks and preliminary motor sizing from neutral data",
       "level": "pilot",
-      "backends": ["local-agent", "local-filesystem"],
+      "backends": [
+        "local-agent",
+        "local-filesystem"
+      ],
       "verified_versions": [],
-      "dependencies": ["python"],
-      "limitations": ["只检查提供的中性文档证据，缺失证据必须复核；电机选型不替代厂商计算及工程签署", "规则与阈值需按实际工况复核，不得将此报告作为无人值守交付依据"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "dependencies": [
+        "python"
+      ],
+      "limitations": [
+        "Review missing evidence separately. Motor selection still requires manufacturer calculations and engineering approval.",
+        "Check rules and thresholds against actual operating conditions. The report alone cannot authorize unattended delivery."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "requirements_planning",
-      "label": "需求分析与工程规划",
+      "label": "Requirements analysis and engineering planning",
       "level": "verified",
-      "backends": ["local-agent"],
+      "backends": [
+        "local-agent"
+      ],
       "verified_versions": [],
-      "dependencies": ["python"],
-      "limitations": ["关键尺寸、公差、载荷和安全参数仍需人工确认"],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "solidworks_addin_host",
-      "label": "SolidWorks C# 进程内 Add-in 宿主",
-      "level": "verified",
-      "backends": ["solidworks-csharp-addin"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", ".NET Framework 4.8", "SolidWorks PIA", "64 位 RegAsm /codebase /tlb 与管理员注册"],
-      "limitations": ["SW2026 SP1.1 Revision 34.1.1 已真机验证 ConnectToSW、SetAddinCallbackInfo2、SldWorks 应用事件、三命令 CommandGroup、64 位 TaskPane、IPropertyManagerPage2Handler9 和进程内 JSON 诊断；回归同时验证 FileNewNotify2 与 CloseDoc 后文档数归零", "正式发现仍必须存在 HKLM\\SOFTWARE\\SOLIDWORKS\\Addins、机器 COM 注册和已注册的 64 位 TLB；LoadAddIn=0 不能单独作为成功证据", "应用级 FileCloseNotify 仅适用于工程图 CloseAndReopen，普通文档关闭应检查文档数或订阅文档级事件", "强名称用于程序集身份；企业分发仍应增加可信发布者 Authenticode 签名、固定安装目录与卸载流程"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "dependencies": [
+        "python"
+      ],
+      "limitations": [
+        "Confirm critical dimensions, tolerances, loads and safety parameters with an engineer."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "part_and_features",
-      "label": "参数化零件与基础特征",
+      "label": "Parametric parts and basic features",
       "level": "verified",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2024", "2026"],
-      "dependencies": ["SolidWorks", "pywin32", "comtypes"],
-      "limitations": ["复杂曲面、模具和高级拓扑引用不属于无人值守能力"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2024",
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32",
+        "comtypes"
+      ],
+      "limitations": [
+        "Complex surfaces, molds and advanced topology references require human review."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "external_spur_gear_geometry",
-      "label": "标准外啮合渐开线直齿轮实体",
+      "label": "Standard external involute spur gear",
       "level": "pilot",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["SW2026 SP1.1 已真机验证 m2/z24/20°/齿宽10/孔10 的 SLDPRT、STEP、四视图、重开和 B-Rep 尺寸回读", "当前仅支持标准全齿高外啮合直齿轮；齿根为径向过渡+齿根圆弧，不是滚刀生成的精确 trochoid", "齿廓在 SolidWorks 中为弦线离散近似；高采样密度会显著增加建模、导出和 B-Rep 复核时间", "不包含斜齿、锥齿、内齿、齿条、蜗轮蜗杆、变位、侧隙、修形、公差、材料或强度校核"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Upstream SOLIDWORKS 2026 SP1.1 testing covered a module 2 gear with 24 teeth, a 20° pressure angle, 10 mm face width and 10 mm bore. Checks included SLDPRT, STEP, four views, reopening and B-rep dimensions.",
+        "Limited to standard full-depth external spur gears. The root transition uses a radial segment and root arc, which approximate a hob-generated trochoid.",
+        "SOLIDWORKS represents the tooth profile with chords. Dense sampling can substantially increase modeling, export and B-rep inspection time.",
+        "The model omits helical, bevel, internal, rack and worm gearing, profile shift, backlash, tooth modifications, tolerances, material and strength calculations."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "holes_and_finishing",
-      "label": "孔槽、螺纹、圆角与倒角",
+      "label": "Holes, slots, threads, fillets and chamfers",
       "level": "verified",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2024", "2026"],
-      "dependencies": ["SolidWorks", "pywin32", "comtypes"],
-      "limitations": ["SW2024 build 32.5.0 重开零件通孔创建失败的报告 #82 尚待原环境复现；SW2026 回归通过不代表该 2024 场景已修复，诊断与复现见 https://github.com/wzyn20051216/solidworks-automation-skill/blob/main/docs/hole-reopen-regression.md", "每个孔槽必须有规格、数量和定位证据；SW2026 SP1.1 已验证三中间控制点可变半径、face/full-round/setback、平面—圆柱面 G2 组合和 C2/C4 宽度-宽度倒角；保持线圆角已排除单纯 Python 封送问题：Python、C# PIA、SWBasic 和原生 C++ 交叉验证后，SW2026 SP1.1 的精确 ISetHoldLines 路径仍为宿主侧 blocked；已验证螺纹范围是 ISO 公制内螺纹底孔 + Metric Tap Thread，Hole Wizard、外螺纹、英制/管螺纹和攻丝工艺细节仍需人工复核"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2024",
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32",
+        "comtypes"
+      ],
+      "limitations": [
+        "Upstream issue 82 reported a through-hole failure after reopening a part on SOLIDWORKS 2024 build 32.5.0. Reproduction on that build remains pending. A passing 2026 test cannot resolve the 2024 report.",
+        "Record the specification, count and location of each hole and slot. Upstream 2026 SP1.1 tests covered a variable fillet with three intermediate points, face, full-round and setback fillets, a plane-to-cylinder G2 blend and a 2/4 mm two-distance chamfer. Native ISetHoldLines remains blocked after host faults across multiple API implementations. Thread testing covered ISO metric pilot holes and Metric Tap threads. Review Hole Wizard, external, imperial and pipe threads and tapping process details separately."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "parameter_updates",
-      "label": "命名尺寸参数修改",
+      "label": "Named dimension updates",
       "level": "pilot",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2024", "2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["必须提供准确尺寸名；配置族批量修改仍需人工复核"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2024",
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Supply the exact dimension name. Review batch changes across configurations manually."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "custom_properties_and_bom",
-      "label": "自定义属性与装配 BOM CSV",
+      "label": "Custom properties and assembly BOM CSV",
       "level": "pilot",
-      "backends": ["solidworks-com", "local-filesystem"],
-      "verified_versions": ["2024", "2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["CSV 必须与 SolidWorks 原生 BOM、配置和工程图人工核对"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com",
+        "local-filesystem"
+      ],
+      "verified_versions": [
+        "2024",
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Compare the CSV with the native SOLIDWORKS BOM, active configuration and drawing."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "pack_and_go",
-      "label": "SolidWorks 原生 Pack and Go",
+      "label": "Native SOLIDWORKS Pack and Go",
       "level": "pilot",
-      "backends": ["solidworks-com", "solidworks-native+staged_dependencies", "local-filesystem"],
-      "verified_versions": ["2024", "2026"],
-      "dependencies": ["SolidWorks", "pywin32", "comtypes"],
-      "limitations": ["SW2026 SP01.1 的基础两零件装配已连续三次通过原生 Pack and Go 回归；其他版本或复杂引用若实际落盘缺少依赖，默认生成基于 GetDependencies2 的 pilot 暂存包，严格原生调用可设置 fallback_policy=blocked；外部引用、Toolbox、配置和工程图必须人工抽查"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com",
+        "solidworks-native+staged_dependencies",
+        "local-filesystem"
+      ],
+      "verified_versions": [
+        "2024",
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32",
+        "comtypes"
+      ],
+      "limitations": [
+        "Upstream 2026 SP1.1 tests passed three times on a basic two-part assembly. If native packaging misses references, the default fallback stages dependencies from GetDependencies2 as a pilot package. Set fallback_policy=blocked to require native packaging only. Check external references, Toolbox, configurations and drawings manually."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "assembly_and_mates",
-      "label": "装配体与配合",
+      "label": "Assemblies and mates",
       "level": "verified",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2024"],
-      "dependencies": ["SolidWorks", "pywin32", "comtypes"],
-      "limitations": ["必须回读配合特征和自由度；不等于完整干涉或受力分析"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2024"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32",
+        "comtypes"
+      ],
+      "limitations": [
+        "Read back mate features and degrees of freedom. Interference and load analysis require separate checks."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "motion_study",
-      "label": "旋转马达 Motion Study",
+      "label": "Rotary motor motion study",
       "level": "pilot",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2024"],
-      "dependencies": ["SolidWorks Motion Study 加载项"],
-      "limitations": ["当前只验证旋转马达和结果审计，不承诺接触、阻尼、受力和完整 FEA"],
-      "allowed_modes": ["reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2024"
+      ],
+      "dependencies": [
+        "SOLIDWORKS Motion Study add-in"
+      ],
+      "limitations": [
+        "Upstream testing covered a rotary motor and result checks only. Contact, damping, force calculations and full finite element analysis remain unverified."
+      ],
+      "allowed_modes": [
+        "reviewed"
+      ]
     },
     {
       "id": "drawing_dimension_insertion",
-      "label": "SolidWorks 工程图模型尺寸自动插入",
+      "label": "Automatic insertion of SOLIDWORKS model dimensions into drawings",
       "level": "verified",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2024", "2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["仅导入模型中已存在且标记为工程图的 DisplayDimension；模型缺少尺寸时先自动标注草图或补齐参数尺寸；仍需人工检查位置、重叠和尺寸链完整性"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2024",
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Only existing DisplayDimension objects marked for drawings can be imported. Confirm any missing sketch or parameter dimensions before adding them. Review placement, overlaps and dimension chains."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "drawings_and_bom",
-      "label": "工程图、尺寸链与 BOM",
+      "label": "Drawings, dimension chains and bills of materials",
       "level": "pilot",
-      "skills": ["solidworks-automation", "solidworks-engineering-drawing"],
-      "backends": ["solidworks-com", "autocad-com"],
-      "verified_versions": ["2024", "2026"],
-      "dependencies": ["SolidWorks 或 AutoCAD"],
-      "mcp_tools": ["solidworks_generate_drawing", "solidworks_review_drawing", "solidworks_inspect_drawing"],
-"limitations": ["工程图生成与审视已抽离到 solidworks-engineering-drawing 子技能；SW2026 已验证三视图、真实尺寸实体、PDF 和非空 BMP", "通用生成器支持 front 必需、top/bottom/left/right/isometric 任意组合（2–6 个标准视图）及结构化 sections/details；剖视/局部视图为 pilot，需真机逐版本回归与人工目视复核", "零件规格可省略 modelSizeMm，由受控出图包回读实体极值，并在重开后核对标准视图的模型与配置。装配和钣金规格要求显式尺寸", "SW2026 单零件支持六方向自动选主视、直线全剖和圆形局部放大，保存重开核对关联投影、切线、局部圆和可见几何", "SW2026 单零件支持孔向导盲孔、贯穿柱形沉孔与直盲槽的原生孔标注，单个圆孔可按明确基准边生成定位尺寸。保存重开后检查标注关联和数值，并核对 PDF 文字", "实体身份预览（面 PID + 逐面 GLB）与变更闭环（快照/影响分析/结构+PDF 像素/文字 Diff/重生成复核包）在 SW2026 中文环境验证：零件、顶层组件装配（齿轮箱 16 组件）通过，嵌套装配体按复合变换递归（单测覆盖）；模型改名按几何签名匹配并报 MODEL_PATH_CHANGED；跨版本与发布安装包尚未验证", "SW2026 原生 GD&T 副本限单页单零件 A3 毫米；结构化 DrawingSpec 自动落图支持 A4..A0 单零件尺寸/基本尺寸、14 种符号、独立多框/复合框、基准 M/L/S、公共/子基准组、投影公差带、轮廓偏置/CZ/SZ、局部范围/MAX、互易和框内修饰，保存重开逐项核验并保持 review_required；自由文字 GD&T、装配体原生标注及未实现专业字段仍阻断", "尺寸文字使用最终 PDF 矢量文字框；新增基准、公差框、引线和制造语义仍需目视复核", "图框、标题栏、尺寸链、孔表和 GB/T 风格必须人工目视复核", "钣金缺少可靠展开证据时返回 blocked/pilot"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "skills": [
+        "solidworks-automation",
+        "solidworks-engineering-drawing"
+      ],
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2024",
+        "2026"
+      ],
+      "dependencies": [],
+      "mcp_tools": [
+        "solidworks_generate_drawing",
+        "solidworks_review_drawing",
+        "solidworks_inspect_drawing"
+      ],
+      "limitations": [
+        "The solidworks-engineering-drawing skill handles generation and review. Upstream SOLIDWORKS 2026 tests covered three views, native dimension objects, PDF and a nonempty BMP preview.",
+        "Specify two to six standard views. Include front and choose from top, bottom, left, right and isometric. Structured sections and details are pilot features. Test them on each release and inspect the results visually.",
+        "Part specifications may omit modelSizeMm if the drawing workflow reads the body extents and verifies the model and configuration after reopening. Assemblies and sheet metal require explicit dimensions.",
+        "Upstream SOLIDWORKS 2026 tests on a single part covered main view selection from six directions, straight full sections and circular detail views. Check projected view links, tangency, detail boundaries and visible geometry after reopening.",
+        "Single-part tests on SOLIDWORKS 2026 covered native callouts for Hole Wizard blind holes, through counterbores and straight blind slots. A single round hole can use explicit datum edges for location dimensions. Check annotation links, values and PDF text after reopening.",
+        "Upstream tests on a Chinese-language SOLIDWORKS 2026 installation covered face IDs and per-face GLB previews, change snapshots, impact analysis, structure and PDF comparisons, and regeneration review for a part and a 16-component gearbox. Nested assembly transforms have unit tests only. Geometry matching reports MODEL_PATH_CHANGED for renamed models. Cross-version behavior remains unverified.",
+        "Upstream native GD&T copy tests on SOLIDWORKS 2026 covered a single A3 sheet in mm for one part. Structured DrawingSpec supports single-part A4 through A0 dimensions, basic dimensions, 14 symbols, separate and composite frames, M/L/S datum modifiers, shared and subordinate datum groups, projected zones, profile offsets, CZ/SZ, local extents, MAX, reciprocity and frame modifiers. Verify each item after reopening and retain review_required. Free-text GD&T, native assembly annotations and unimplemented fields remain blocked.",
+        "Check dimension text using the final PDF vector text bounds. Inspect added datums, feature control frames, leaders and manufacturing intent visually.",
+        "Review borders, title blocks, dimension chains and hole tables against the selected drawing standard. Use ESKD by default and ISO on request. Neither profile has been validated in this fork.",
+        "Treat a sheet metal drawing without reliable flat-pattern evidence as blocked or pilot."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "export_delivery",
-      "label": "文件导出与交付包",
+      "label": "File exports and delivery packages",
       "level": "verified",
-      "backends": ["solidworks-com", "autocad-com", "headless-open-format", "local-filesystem"],
-      "verified_versions": ["2024", "2026"],
-      "dependencies": ["目标 CAD 软件或对应无头转换器"],
-      "limitations": ["专有格式仍需目标 CAD 原生打开复核"],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "headless_open_format_writing",
-      "label": "无 CAD 开放格式写入",
-      "level": "pilot",
-      "backends": ["headless-occt", "headless-open-format", "local-python", "ezdxf"],
-      "verified_versions": ["OCP 7.9.3.1.1"],
-      "dependencies": ["python", "cadquery-ocp", "trimesh", "ezdxf"],
-      "limitations": [
-        "当前真实写入 .cadstudio.json、STEP、IGES、BREP、STL、OBJ、GLB、DXF、SVG、PDF、PNG，并生成几何与 SHA-256 证据",
-        "OCCT 当前覆盖盒体、圆柱、布尔合并、圆柱孔切除和独立入口的受限封闭直纹 Loft；其余复杂特征仍返回 blocked",
-        "不会伪造 SLDPRT、SLDASM、SLDDRW 或 DWG；FEA、安全认证和制造性结论不由几何写入器提供"
+      "backends": [
+        "solidworks-com",
+        "local-filesystem"
       ],
-      "allowed_modes": ["interactive", "reviewed"]
+      "verified_versions": [
+        "2024",
+        "2026"
+      ],
+      "dependencies": [
+        "SOLIDWORKS"
+      ],
+      "limitations": [
+        "Reopen native SOLIDWORKS files in the target release for final inspection."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "geometry_and_delivery_review",
-      "label": "几何、文件与交付复核",
+      "label": "Geometry, file and delivery review",
       "level": "verified",
-      "backends": ["local-python"],
-      "verified_versions": [],
-      "dependencies": ["python"],
-      "limitations": ["文件级检查不能替代工程师对关键尺寸和制造性的判断"],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "dfm_checks",
-      "label": "机加工、钣金、激光切割、3D 打印与注塑 DFM 复核",
-      "level": "pilot",
-      "backends": ["local-python"],
-      "verified_versions": [],
-      "dependencies": ["python"],
-      "limitations": [
-        "支持供应商 DFM Profile 能力交集、单位归一和 SolidWorks/OCCT B-Rep 证据绑定；缺失或伪造关键证据会返回 blocked",
-        "注塑分支是声明型 pilot 筛查，支持拔模、筋厚、壁厚变化、倒扣方案、浇口及顶针/水路间距；不自动识别倒扣或进行模流认证",
-        "机器规则全部通过仍必须人工确认材料、公差、载荷、装配、刀具/模具、打印方向和供应商能力",
-        "DFM 报告是风险复核，不是制造认证；缺少材料、壁厚、K 因子、割缝或成型空间等关键输入时返回 blocked"
+      "backends": [
+        "local-python"
       ],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "autocad_basic_drafting",
-      "label": "AutoCAD 二维绘图与批量改图",
-      "level": "not_implemented",
-      "backends": ["autocad-com"],
       "verified_versions": [],
-      "dependencies": ["AutoCAD", "pywin32"],
-      "limitations": ["AutoCAD 2024 ActiveX 当前真机回归被阻塞：Documents、Layers、SelectionSets 代理不稳定；不得宣称原生 DWG 绘图已完成", "可用范围仅限人工交互排障；DXF 无头预览和结构审查见 autocad_headless_preview"],
-      "allowed_modes": ["interactive"]
+      "dependencies": [
+        "python"
+      ],
+      "limitations": [
+        "Engineers must still assess critical dimensions and manufacturability."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "configurations_and_design_tables",
-      "label": "配置与设计表",
+      "label": "Configurations and design tables",
       "level": "pilot",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", "pywin32", "设计表另需 Excel"],
-      "limitations": ["SW2026 已真机验证配置创建、激活、配置级命名尺寸、配置级属性和保存重开回读；AddConfiguration3 会自动激活新配置，重复 ShowConfiguration2 的 False 必须以活动配置回读判定", "设计表创建/编辑、派生配置、显示状态、配置专属抑制和大型配置族仍未验证，不允许无人值守交付"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32",
+        "Excel for design tables only"
+      ],
+      "limitations": [
+        "Upstream SOLIDWORKS 2026 tests covered creating and activating configurations, configuration-specific dimensions and properties, and reopening saved files. AddConfiguration3 activates the new configuration. If a repeat ShowConfiguration2 returns False, read back the active configuration.",
+        "Design table editing, derived configurations, display states, configuration-specific suppression and large configuration families still need validation. Require manual review."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "sheet_metal",
-      "label": "钣金建模与展开",
+      "label": "Sheet metal modeling and flat patterns",
       "level": "pilot",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["SW2026 SP01.1 已真机验证现代 BaseFlange FeatureData、开放 U 型轮廓双折弯、板厚/半径/K 因子参数重开回读和含折弯线 DXF；边线法兰、放样折弯、转钣金、折弯表及多版本矩阵仍需后续真机回归"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Upstream SOLIDWORKS 2026 SP1.1 tests covered BaseFlange FeatureData, an open U profile with two bends, thickness, radius and K-factor readback after reopening, and a DXF with bend lines. Edge flanges, lofted bends, sheet metal conversion, bend tables and other releases still need testing."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "weldments",
-      "label": "焊件与切割清单",
+      "label": "Weldments and cut lists",
       "level": "pilot",
-      "backends": ["solidworks-com"],
-      "verified_versions": ["2026"],
-      "dependencies": ["SolidWorks", "pywin32"],
-      "limitations": ["SW2026 SP01.1 已真机验证自定义 .sldlfp、InsertStructuralWeldment5、四构件 45° 端部斜接、按长度分组的两个 CutListFolder、数量/长度/角度/来源属性 CSV 及保存重开；3D 草图、多组复杂节点、自动排序、工程图切割清单和多版本矩阵仍需后续回归"],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "surface_modeling",
-      "label": "复杂曲面与连续性检查",
-      "level": "pilot",
-      "backends": ["local-python", "headless-occt", "solidworks-com"],
-      "verified_versions": [],
-      "dependencies": ["python", "可选 OCP", "可选 SolidWorks"],
-      "limitations": ["headless-occt 已真实生成并重开受限封闭直纹/平滑 Loft、直线/单圆弧 Sweep、闭壳 Knit 和开放面 Thicken；操作均要求版本化 B-Rep 证据", "G1/G2 只对拓扑共享边五点采样，平滑变截面可能因包络鼓包被阻断；Thicken 使用局部曲率九点采样和 50% 半径保守门禁，仍不证明全局无自交、Class-A、模具质量或可制造性"],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "mold_tools",
-      "label": "模具工具与分型检查",
-      "level": "pilot",
-      "backends": ["local-python", "headless-occt", "solidworks-com"],
-      "verified_versions": [],
-      "dependencies": ["python", "可选 OCP", "可选 SolidWorks 模具工具与许可证"],
-      "limitations": ["当前只校验拔模方向、分型边/面、型芯型腔引用和收缩率计划；不生成型芯型腔实体，不替代模具设计"],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "simulation_and_fea",
-      "label": "仿真与 FEA",
-      "level": "pilot",
-      "backends": ["local-python", "calculix", "elmer", "solidworks-simulation-adapter"],
-      "verified_versions": ["CalculiX 2.23"],
-      "dependencies": ["python", "可选 CalculiX ccx", "可选 ElmerSolver", "可选 SolidWorks Simulation 许可证"],
-      "limitations": ["已真实运行 C3D4/C3D8 线性静力、NLGEOM 几何非线性、受限塑性曲线和双实体面接触样件；可解析最终步 COPEN/CPRESS/CSLIP 并保留 .cel 接触迭代证据，求解结果仍统一为 review_required", "网格收敛序列支持线性/非线性静力，比较末两档位移、应力及存在时的塑性应变、接触穿透和接触压力；本机线性五档悬臂梁通过 8% 阈值，未达标时仍返回 fea_mesh_convergence_not_reached", "尚未覆盖大型装配接触、全过程穿透允许值自动认证、屈曲、模态、热耦合和工程认证；FEA 结果不等于安全认证"],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "autocad_headless_preview",
-      "label": "AutoCAD 无头 DXF 预览与检查",
-      "level": "pilot",
-      "backends": ["ezdxf"],
-      "verified_versions": [],
-      "dependencies": ["可选 ezdxf"],
-      "limitations": ["只读 DXF；可生成受实体和文件大小限制的 PreviewScene JSON 与 PNG；不能读取或写入 DWG，不能替代 AutoCAD 原生 DWG/PDF 复核"],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "dxf_preview_scene",
-      "label": "DXF 安全 PreviewScene 转换",
-      "level": "pilot",
-      "backends": ["ezdxf", "local-python"],
-      "verified_versions": [],
-      "dependencies": ["python", "ezdxf"],
-      "limitations": ["只读白名单实体；输入上限 50 MB/200000 实体；不支持实体只记录 warnings；输出不得覆盖旧场景文件"],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "autocad_script_backend",
-      "label": "AutoCAD SCR/AutoLISP 白名单命令桥",
-      "level": "pilot",
-      "backends": ["autocad-script"],
-      "verified_versions": ["2024"],
-      "dependencies": ["AutoCAD"],
-      "limitations": ["命令执行可能异步；只允许白名单脚本，保存后必须复核 DWG/DXF/PDF 产物"],
-      "allowed_modes": ["interactive", "reviewed"]
-    },
-    {
-      "id": "autocad_dotnet_backend",
-      "label": "AutoCAD .NET Managed API 桥接",
-      "level": "pilot",
-      "backends": ["autocad-dotnet"],
-      "verified_versions": ["2024"],
-      "dependencies": [".NET SDK 8", ".NET Framework 4.8 引用程序集", "AutoCAD 2024 Managed API DLL"],
-      "limitations": ["AutoCAD 2024 已连续通过白名单命令、真实 DWG 保存重开、PDF/PNG 和实体/图层/尺寸回归，但仍需持续回归和人工复核，暂不允许无人值守交付", "运行时逐次复验证据并在损坏时降级；不暴露任意 AutoLISP、SCR 或 .NET 代码执行", "桌面部署仍需受信任路径或签名插件包；AutoCAD 2025–2026 尚未完成该 .NET 插件真机回归"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "backends": [
+        "solidworks-com"
+      ],
+      "verified_versions": [
+        "2026"
+      ],
+      "dependencies": [
+        "SolidWorks",
+        "pywin32"
+      ],
+      "limitations": [
+        "Upstream SOLIDWORKS 2026 SP1.1 tests covered a custom .sldlfp profile, InsertStructuralWeldment5, four members with 45° miters, two CutListFolder groups by length, a CSV with quantities, lengths, angles and source properties, and reopening. Test 3D sketches, complex joints, sorting, drawing cut lists and other versions separately."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "routing",
       "label": "Routing",
       "level": "pilot",
-      "backends": ["local-python", "solidworks-routing-preflight"],
+      "backends": [
+        "local-python",
+        "solidworks-routing-preflight"
+      ],
       "verified_versions": [],
-      "dependencies": ["python", "可选 SolidWorks Routing 类型库和加载项许可证"],
-      "limitations": ["当前支持中性 Routing 端点、分段、长度、弯曲半径、碰撞/间隙、支撑间距和 BOM 复核；不生成 SOLIDWORKS Routing 原生特征", "本机 SW2026 可发现 SWRoutingLib.tlb 和核心接口，但未检测到 Routing AddIn 注册或许可证证据时原生写入必须 blocked"],
-      "allowed_modes": ["interactive", "reviewed"]
+      "dependencies": [
+        "python",
+        "Optional SOLIDWORKS Routing type library and licensed add-in"
+      ],
+      "limitations": [
+        "Neutral data checks cover routing endpoints, segments, lengths, bend radii, interference, clearance, support spacing and the BOM. Native SOLIDWORKS Routing feature creation is outside this workflow.",
+        "Finding SWRoutingLib.tlb and core interfaces alone cannot establish add-in registration or licensing. Block native writes when either prerequisite is unconfirmed."
+      ],
+      "allowed_modes": [
+        "interactive",
+        "reviewed"
+      ]
     },
     {
       "id": "native_round_sweeps",
-      "label": "原生圆截面路径与机械导入",
+      "label": "Native round sweeps and mechanical geometry import",
       "level": "pilot",
       "backends": [
         "solidworks-csharp-pia"
       ],
-      "verified_versions": ["SOLIDWORKS 2026 SP4.1", "SOLIDWORKS 2026 SP01.1"],
+      "verified_versions": [
+        "SOLIDWORKS 2026 SP4.1",
+        "SOLIDWORKS 2026 SP01.1"
+      ],
       "dependencies": [
         "python",
         "SOLIDWORKS PIA"
       ],
       "limitations": [
-        "严格 Bezier/直线路径与矩形拉伸；不是 SOLIDWORKS Routing。",
-        "只支持空零件构建和固定唯一组件替换；失败可能留下未保存特征，需要审查。",
-        "真实 CAD 验证及电缆工艺确认是交付前提。"
+        "Limited to defined Bézier or straight paths and rectangular extrusions. This workflow is separate from SOLIDWORKS Routing.",
+        "Only empty parts and replacement of a single fixed component are supported. A failed operation may leave unsaved features. Inspect the document before continuing.",
+        "Verify the native CAD result and confirm cable manufacturing requirements before delivery."
       ],
       "allowed_modes": [
         "interactive",

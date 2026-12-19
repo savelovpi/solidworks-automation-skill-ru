@@ -1,7 +1,7 @@
 name: solidworks-threaded-holes
-title: SolidWorks Threaded Holes
-status: stable
-summary: 生成并验证 ISO 公制内螺纹孔、真实 Thread 特征、贯穿/盲孔语义和可审查 STEP 交付。
+title: SOLIDWORKS Threaded Holes
+status: experimental
+summary: "Use for SOLIDWORKS metric tapped holes, blind or through pilot depths, entry chamfers, thread direction, and distinguishing modeled threads from cosmetic or visual representations."
 entrypoint: SKILL.md
 scripts:
   - scripts/create_threaded_hole_template.py

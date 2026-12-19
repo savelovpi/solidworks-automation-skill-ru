@@ -1,4 +1,4 @@
-"""对自建四孔板验证自动落图的真实缺失目标/错误尺寸失败隔离。"""
+"""Live drawing test for missing targets and incorrect dimensions on a generated four-hole plate."""
 import argparse
 from copy import deepcopy
 from pathlib import Path
@@ -16,7 +16,7 @@ from scripts.sw_session import SolidWorksSession
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--source", required=True, type=Path, help="仅使用 generation_live 自建四孔板")
+    parser.add_argument("--source", required=True, type=Path, help="Use only a four-hole plate created by the generation test.")
     source = parser.parse_args().source.resolve(strict=True)
     root = Path(tempfile.mkdtemp(prefix="sw_drawing_failures_"))
     digest = _sha256(source)
@@ -33,8 +33,8 @@ def main():
                 spec["requiredDimensions"][0]["valueMm"] = 81
             result = generate_package(spec, root / name)
             assert result["status"] == "blocked" and not result["outputs"], result
-            assert "目标不能唯一确认" in result["message"] if name == "missing_target" else "实际数值与要求不一致" in result["message"]
-            assert documents() == baseline, "失败后遗留本轮自有文档或改变用户文档集合"
+            assert "Could not identify a unique target" in result["message"] if name == "missing_target" else "Unexpected dimension type or value" in result["message"]
+            assert documents() == baseline, "The failed operation left test documents open or changed the set of user documents."
             assert _sha256(source) == digest
             print("PASS", name, result["message"], flush=True)
     print("failure isolation PASS", root, flush=True)

@@ -1,4 +1,4 @@
-"""扩展 GD&T 的独立 XML 契约、非法组合和原生审查防回归。"""
+"""Test extended GD&T XML, invalid option combinations and native review."""
 from copy import deepcopy
 import json
 import xml.etree.ElementTree as ET
@@ -48,7 +48,7 @@ def test_profile_offsets_constraints_and_unequal_distribution_are_native_nodes()
     assert root.findtext("OffsetZoneInfo/ToleranceZoneOffset/InsideSecondZoneOffset") == "true"
     assert root.findtext("OffsetZoneInfo/ToleranceZoneOffset/SecondOffset") == "0.05"
     assert root.findtext("OffsetZoneInfo/CombinationSymbol") == "CZ"
-    assert root.find("OffsetZoneInfo/Combination") is None  # 官方公开 XSD 与 SW2026 实际格式存在差异。
+    assert root.find("OffsetZoneInfo/Combination") is None  # SOLIDWORKS 2026 differs from the published XSD.
     assert [x.text for x in root.findall("OffsetZoneInfo/Constraint")] == ["OffsetToleranceZone", "OrientationOnly"]
     unequal = xml(characteristic="line_profile", diameter=False, options={"profileZone": {"unequalOutside": "0.05"}})
     assert unequal.findtext("OffsetZoneInfo/UnequallyDisposedProfile/OutsideDisposition") == "0.05"
@@ -114,17 +114,17 @@ def test_invalid_extended_combinations_are_rejected_before_com(changes):
 def test_common_datum_members_must_all_exist_in_native_drawing_spec():
     request = frame(id="POS", view="front", target={"kind": "dimension", "dimensionId": "HOLE"}, datums=[{"common": ["A", "B"]}])
     value = {"documentType": "part", "professionalAnnotations": {"datums": [{"id": "DAT_A", "label": "A", "view": "front", "target": {}}], "geometricTolerances": [request]}}
-    assert any("未声明的基准" in item["message"] for item in validate_native_requests(value))
+    assert any("undeclared datum" in item["message"] for item in validate_native_requests(value))
 
 
 def test_composite_common_group_cannot_change_shape_or_drop_only_half_a_group():
     upper = frame(datums=[{"common": ["A", "B"]}], options={"zoneShape": "sphericalDiameter"})
     lower = {**deepcopy(upper), "tolerance": "0.1", "composite": True}
     lower["options"]["zoneShape"] = "diameter"
-    with pytest.raises(ValueError, match="形状"):
+    with pytest.raises(ValueError, match="zone shape"):
         build_gtol_xmls({"frames": [upper, lower]})
     lower = {**deepcopy(upper), "tolerance": "0.1", "composite": True, "datums": ["A"]}
-    with pytest.raises(ValueError, match="前缀"):
+    with pytest.raises(ValueError, match="omit trailing datum references"):
         build_gtol_xmls({"frames": [upper, lower]})
 
 
@@ -178,7 +178,7 @@ def test_invalid_extended_specs_block_without_connecting_or_creating_output(chan
     else:
         request["options"] = {"projectedZone": {"projection": "12"}}
     def forbidden(*args, **kwargs):
-        raise AssertionError("无效扩展规格不应连接 SolidWorks")
+        raise AssertionError("An invalid extended specification must not connect to SOLIDWORKS.")
     monkeypatch.setattr(sw_drawing_package, "SolidWorksSession", forbidden)
     output = tmp_path / "uncreated"
     assert sw_drawing_package.generate_package(value, output)["status"] == "blocked"

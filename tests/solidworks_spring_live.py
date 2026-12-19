@@ -1,4 +1,4 @@
-"""手动真机回归：创建、导出并重开开放端等螺距弹簧。"""
+"""Solidworks spring live regression."""
 from __future__ import annotations
 
 import json
@@ -24,17 +24,17 @@ def verify(model, spec):
     expected_length = math.sqrt((math.pi * spec.mean_diameter_mm * spec.turns) ** 2 + spec.helix_height_mm ** 2)
     expected_volume = math.pi * (spec.wire_diameter_mm / 2) ** 2 * expected_length
     if len(bodies) != 1 or mass["errors"] or not math.isclose(mass["volume_mm3"], expected_volume, rel_tol=.005):
-        raise AssertionError(f"实体体积读取异常: {mass}")
+        raise AssertionError(f"Unexpected body volume {mass}")
     actual = sorted(exact_body_bounds_mm(bodies[0]))
     expected = expected_body_bounds_mm(spec, spec.helix_height_mm / spec.turns)
     if any(not math.isclose(a, b, rel_tol=.002, abs_tol=.03) for a, b in zip(actual, expected)):
-        raise AssertionError(f"实体极值尺寸异常: {actual} != {expected}")
+        raise AssertionError(f"Unexpected body extents {actual} != {expected}")
     features = collect_model_summary(model).get("features", [])
     helixes = [item for item in features if item.get("type") == "Helix"]
     if len(helixes) != 1:
-        raise AssertionError("未找到真实螺旋线特征")
+        raise AssertionError("Missing native helix")
     if not any(item.get("name") == "OpenHelicalSpring" for item in features):
-        raise AssertionError("未找到真实扫描特征")
+        raise AssertionError("Missing native sweep")
     helix = get_com_member(model, "FeatureByName", helixes[0]["name"])
     helix_data = verify_helix_definition(helix, spec, spec.helix_height_mm / spec.turns)
     return {"volume_mm3": mass["volume_mm3"], "expected_volume_mm3": expected_volume,
@@ -53,12 +53,12 @@ def main():
             _, evidence = create_open_helical_spring(model, spec)
             created = verify(model, spec)
             if not session.save(model, str(native)) or not session.export(model, str(step)):
-                raise RuntimeError("弹簧保存或 STEP 导出失败")
+                raise RuntimeError("Spring save or STEP export failed")
             review, review_path = run_review(model, str(root / f"review_{index}"), basename="spring", expected_outputs=[str(native), str(step)])
             evaluation = review.get("evaluation", {})
             if evaluation.get("status") not in ("pass", "warn") or any(
                     item.get("code") != "sketch_quality_review_required" for item in evaluation.get("issues", [])):
-                raise AssertionError(f"自动审查存在其他问题: {evaluation}")
+                raise AssertionError(f"Additional review issues {evaluation}")
             session.close(model=model)
             model = session.open(str(native), read_only=True, silent=True)
             reopened = verify(model, spec)
@@ -67,7 +67,7 @@ def main():
                             "evidence": evidence, "review_report": str(review_path)})
         after = [str(get_com_member(doc, "GetTitle") or "") for doc in session._documents()]
         if any(title not in after for title in before):
-            raise AssertionError("用户已有文档消失")
+            raise AssertionError("User document disappeared")
     print(json.dumps({"status": "review_required", "geometry_verification": "pass", "directory": str(root),
                       "cases": results, "existing_documents_preserved": len(before)}, ensure_ascii=True))
 

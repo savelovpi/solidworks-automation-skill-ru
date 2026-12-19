@@ -1,4 +1,4 @@
-"""尺寸公差提取的单位、证据缺失和输出安全回归。"""
+"""Check Sw tolerance extract regression."""
 from __future__ import annotations
 
 import csv

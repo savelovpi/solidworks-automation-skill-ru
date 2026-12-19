@@ -1,16 +1,12 @@
-"""
-SolidWorks 结果自审查工具。
+"""Review SOLIDWORKS geometry using model summaries and previews from multiple viewpoints.
 
-用途:
-    生成或修改 CAD 后，导出多视角预览图并收集基础模型摘要，帮助代理通过截图
-    或导出的 BMP 判断几何是否符合用户意图。
-"""
+Compare the exported BMP files with the requested geometry after creating or
+editing a model."""
 import os
 import json
 import argparse
 import math
 import re
-import sys
 from pathlib import Path
 
 try:
@@ -44,32 +40,19 @@ _PDF_DIMENSION_TEXT = re.compile(
 
 
 def _pdf_text_overlap_candidate(text: str) -> bool:
-    """@brief 排除图框分区字母和单字符页码造成的 PDF 包围盒伪重叠。"""
+    """Ignore border zone letters and single-character page numbers when checking PDF text overlaps."""
     compact = re.sub(r"\s+", "", str(text or "")).strip()
     return not (len(compact) == 1 and compact.isalnum())
 
 
 def _import_pdf_parser():
-    """@brief 导入 PyMuPDF，并支持 E 盘等显式可选依赖目录。"""
-    try:
-        import fitz
-        return fitz
-    except ImportError as first_error:
-        configured = os.environ.get("CADSTUDIO_PYMUPDF_PATH")
-        if configured:
-            candidate = str(Path(configured).expanduser().resolve())
-            if Path(candidate).is_dir() and candidate not in sys.path:
-                sys.path.insert(0, candidate)
-            try:
-                import fitz
-                return fitz
-            except ImportError:
-                pass
-        raise first_error
+    """Load PyMuPDF from the active Python environment."""
+    import pymupdf
+    return pymupdf
 
 
 def _drawing_boxes_overlap(first, second, padding_m=0.001) -> bool:
-    """@brief 判断两个工程图二维边界框是否相交。"""
+    """Check whether two drawing bounding boxes intersect in the plane of the sheet."""
     if not first or not second:
         return False
     required = {"left", "bottom", "right", "top"}
@@ -84,9 +67,9 @@ def _drawing_boxes_overlap(first, second, padding_m=0.001) -> bool:
 
 
 def review_drawing_layout(structure, *, padding_m=0.001, preview_evidence=None) -> dict:
-    """@brief 复核视图、尺寸文字与标题栏的结构化碰撞证据。
+    """Check for overlaps involving views, dimension text and title blocks.
 
-    该规则只能依据 SolidWorks 返回的包围盒筛出风险，不能替代 PDF/PNG 目视复核。
+    Use the SOLIDWORKS bounding boxes to flag risks for visual review of the final PDF or PNG.
     """
     views = list(structure.get("views") or [])
     dimensions = list(structure.get("dimensions") or [])
@@ -96,7 +79,7 @@ def review_drawing_layout(structure, *, padding_m=0.001, preview_evidence=None) 
     findings = []
 
     def add_finding(code, severity, first_kind, first_name, second_kind, second_name, *, evidence_source="native", confidence="high"):
-        """@brief 追加稳定字段的工程图碰撞记录。"""
+        """Append a drawing collision record with a consistent set of fields."""
         findings.append({
             "code": code,
             "severity": severity,
@@ -152,7 +135,7 @@ def review_drawing_layout(structure, *, padding_m=0.001, preview_evidence=None) 
                 )
 
     def same_sheet(first, second):
-        """@brief 只在同一图纸页内检查注释与其它对象的碰撞。"""
+        """Check collisions between annotations and other objects on the same sheet."""
         first_sheet = str(first.get("sheet") or "")
         second_sheet = str(second.get("sheet") or "")
         return not first_sheet or not second_sheet or first_sheet == second_sheet
@@ -163,7 +146,7 @@ def review_drawing_layout(structure, *, padding_m=0.001, preview_evidence=None) 
         return source, confidence, "warning" if source != "native" else "fail"
 
     def is_owner_view_label(note, view):
-        """@brief 识别剖视/局部视图自带标签，避免把标签与所属视图判成侵入。"""
+        """Avoid flagging section and detail view labels as overlaps with their own views."""
         if note.get("note_kind") == "view_label":
             owner_name = str(note.get("owner_view") or "")
             return bool(owner_name and owner_name == str(view.get("name") or ""))
@@ -236,42 +219,42 @@ def review_drawing_layout(structure, *, padding_m=0.001, preview_evidence=None) 
         for item in previews
     )
     checks = [
-        {"id": "drawing-view-count", "status": "pass" if len(views) >= 3 else "fail", "message": f"读取到 {len(views)} 个工程图视图"},
-        {"id": "drawing-view-boxes", "status": "pass" if view_boxes_complete else "warning", "message": "视图边界完整" if view_boxes_complete else "视图边界证据不完整"},
+        {"id": "drawing-view-count", "status": "pass" if len(views) >= 3 else "fail", "message": f"Found {len(views)} drawing views."},
+        {"id": "drawing-view-boxes", "status": "pass" if view_boxes_complete else "warning", "message": "All view bounds are available." if view_boxes_complete else "Some view bounds are missing."},
         {
             "id": "drawing-dimension-boxes",
             "status": "pass" if dimension_boxes_complete and not estimated_dimensions else "warning",
             "message": (
-                "没有读取到尺寸实体"
+                "No dimension entities were found."
                 if not dimensions
-                else "尺寸文字边界完整（SolidWorks 原生或最终 PDF 矢量文字）"
+                else "All dimension text bounds are available from SOLIDWORKS or vector text in the final PDF."
                 if dimension_boxes_complete and not estimated_dimensions
-                else f"SolidWorks 原生边界 {len(native_dimensions)}/{len(dimensions)}，PDF 最终文字边界 {len(rendered_dimensions)}/{len(dimensions)}，保守估算 {len(estimated_dimensions)}/{len(dimensions)}"
+                else f"Native SOLIDWORKS bounds {len(native_dimensions)}/{len(dimensions)}, final PDF text bounds {len(rendered_dimensions)}/{len(dimensions)}, conservative estimates {len(estimated_dimensions)}/{len(dimensions)}"
             ),
         },
         {
             "id": "drawing-dimension-estimate-provenance",
             "status": "warning" if estimated_dimensions else "pass",
-            "message": "估算边界仅用于风险筛查，不作为 SolidWorks 原生包围盒" if estimated_dimensions else "没有使用估算尺寸边界",
+            "message": "Use estimated bounds only for screening. SOLIDWORKS did not supply these bounds." if estimated_dimensions else "No estimated dimension bounds were used.",
         },
-        {"id": "drawing-title-block-box", "status": "pass" if title_box else "warning", "message": "标题栏区域可用于碰撞检查" if title_box else "缺少标题栏区域证据"},
+        {"id": "drawing-title-block-box", "status": "pass" if title_box else "warning", "message": "Title block bounds are available for overlap checks." if title_box else "Title block bounds are missing."},
         {
             "id": "drawing-note-boxes",
             "status": "pass" if note_boxes_complete else "warning",
-            "message": f"注释边界完整（PDF 回填 {len(rendered_notes)} 项）" if note_boxes_complete else "部分注释缺少边界，无法完整检查注释碰撞",
+            "message": f"All note bounds are available, including {len(rendered_notes)} from the PDF." if note_boxes_complete else "Missing note bounds prevent a complete check for overlaps.",
         },
         {
             "id": "drawing-layout-collisions",
             "status": "fail" if confirmed_findings else "warning" if estimated_risk_findings else "pass",
             "message": (
-                f"确认碰撞 {len(confirmed_findings)} 项，估算风险 {len(estimated_risk_findings)} 项"
-                if findings else "未发现结构化布局碰撞风险"
+                f"Confirmed overlaps {len(confirmed_findings)}, potential overlaps based on estimates {len(estimated_risk_findings)}."
+                if findings else "No potential overlaps were found in the drawing layout data."
             ),
         },
         {
             "id": "drawing-pixel-preview",
             "status": "pass" if pixel_preview_available else "warning",
-            "message": "BMP 预览存在且非空，可辅助目视确认" if pixel_preview_available else "未提供可用 BMP 像素证据；无法辅助确认估算边界",
+            "message": "Nonblank BMP previews are available for visual review." if pixel_preview_available else "No usable BMP previews are available to verify the estimated bounds.",
         },
     ]
     if len(views) < 3:
@@ -314,12 +297,12 @@ def review_drawing_layout(structure, *, padding_m=0.001, preview_evidence=None) 
 
 
 def _expand_path(path):
-    """展开输出路径。"""
+    """Expand an output path."""
     return Path(os.path.expandvars(str(path))).expanduser().resolve()
 
 
 def _file_info(path):
-    """返回文件存在性和大小信息。"""
+    """Return the file status and size."""
     path = _expand_path(path)
     return {
         "path": str(path),
@@ -329,12 +312,7 @@ def _file_info(path):
 
 
 def _read_bmp_size(path):
-    """
-    读取 BMP 宽高。
-
-    返回:
-        (width, height)；读取失败时返回 (None, None)
-    """
+    """Return the BMP width and height, or (None, None) if the header cannot be read."""
     try:
         with open(path, "rb") as file:
             header = file.read(26)
@@ -348,10 +326,10 @@ def _read_bmp_size(path):
 
 
 def inspect_pdf_text_layout(path, *, maximum_spans=20000, minimum_overlap_area_pt2=0.5):
-    """@brief 读取 SolidWorks PDF 矢量文字边界并筛查文字重叠。
+    """Read the bounds of vector text in a SOLIDWORKS PDF export and check for overlaps.
 
-    该证据来自 SolidWorks 官方 PDF 导出的渲染文字，不是 COM 原生尺寸包围盒；扫描
-    PDF 或被轮廓化的字体可能没有可提取文字，此时必须继续使用 BMP/PNG 目视复核。
+    These bounds describe rendered text. Scans and outlined fonts may contain no
+    extractable text. In that case, review the BMP or PNG previews visually.
     """
     source = _expand_path(path)
     base = {
@@ -368,25 +346,25 @@ def inspect_pdf_text_layout(path, *, maximum_spans=20000, minimum_overlap_area_p
         "retryable": False,
         "error_code": None,
         "limitations": [
-            "PDF 文字框属于导出产物证据，不是 IAnnotation/IDisplayDimension 原生包围盒。",
-            "只能检查可提取矢量文字之间的重叠，不能证明文字与尺寸线、几何线或标题栏边框无碰撞。",
+            "PDF text bounds describe the export. Native IAnnotation and IDisplayDimension bounds are unavailable here.",
+            "This check compares extractable text spans only. Inspect dimensions, geometry and title block borders visually for other overlaps.",
         ],
     }
     if source.suffix.lower() != ".pdf" or not source.is_file() or not 0 < source.stat().st_size <= 256 * 1024 * 1024:
-        base.update({"error_code": "DRAWING_PDF_INVALID", "message": "PDF 不存在、为空或超过 256 MiB。"})
+        base.update({"error_code": "DRAWING_PDF_INVALID", "message": "The file is missing, empty, larger than 256 MiB or missing the .pdf extension."})
         return base
     try:
-        fitz = _import_pdf_parser()
+        pymupdf = _import_pdf_parser()
     except ImportError:
         base.update({
             "error_code": "DRAWING_PDF_TEXT_PARSER_MISSING",
-            "message": "缺少 PyMuPDF；安装 requirements-pdf.txt 后可读取 PDF 真实文字边界。",
+            "message": "PyMuPDF is required to extract text bounds from the PDF.",
         })
         return base
 
     spans = []
     try:
-        with fitz.open(source) as document:
+        with pymupdf.open(source) as document:
             for page_index, page in enumerate(document):
                 page_spans = []
                 payload = page.get_text("dict")
@@ -411,7 +389,7 @@ def inspect_pdf_text_layout(path, *, maximum_spans=20000, minimum_overlap_area_p
                             page_spans.append(record)
                             spans.append(record)
                             if len(spans) > maximum_spans:
-                                raise ValueError(f"PDF 文字 span 超过安全上限 {maximum_spans}。")
+                                raise ValueError(f"The number of PDF text spans exceeds the safety limit of {maximum_spans}.")
                 base["pages"].append({
                     "page": page_index + 1,
                     "widthPt": float(page.rect.width),
@@ -456,7 +434,7 @@ def inspect_pdf_text_layout(path, *, maximum_spans=20000, minimum_overlap_area_p
         "numeric_text_span_count": sum(1 for item in spans if item["dimensionCandidate"]),
         "overlaps": overlaps,
         "error_code": "DRAWING_PDF_TEXT_OVERLAP_RISK" if overlaps else None,
-        "message": "PDF 中未提取到矢量文字。" if not spans else "PDF 矢量文字边界已读取。",
+        "message": "No vector text was extracted from the PDF." if not spans else "Read vector text bounds from the PDF.",
     })
     if not spans:
         base["error_code"] = "DRAWING_PDF_VECTOR_TEXT_MISSING"
@@ -464,10 +442,9 @@ def inspect_pdf_text_layout(path, *, maximum_spans=20000, minimum_overlap_area_p
 
 
 def inspect_bmp_preview(path, sample_limit=200000):
-    """
-    对 BMP 预览图做轻量检查。
+    """Check BMP previews for blank images, unusually small files and export failures.
 
-    该检查不替代人工/视觉模型判断，只用于发现空白、文件过小、导出失败等明显问题。
+    These checks supplement visual review.
     """
     info = _file_info(path)
     info.update({
@@ -487,8 +464,8 @@ def inspect_bmp_preview(path, sample_limit=200000):
     try:
         with open(path, "rb") as file:
             data = file.read()
-        # 不能只采样文件开头：SolidWorks 的图框和几何可能位于像素区中后段。
-        # 这里读取标准 BI_RGB BMP 的像素网格，兼容 24/32 位导出并避免引入图像依赖。
+        # Sample the entire pixel area because borders and geometry may appear late in a SOLIDWORKS BMP.
+        # Read the BI_RGB pixel grid directly for 24-bit and 32-bit images.
         pixel_offset = int.from_bytes(data[10:14], "little") if len(data) >= 14 else 54
         bits_per_pixel = int.from_bytes(data[28:30], "little") if len(data) >= 30 else 0
         row_stride = ((width * bits_per_pixel + 31) // 32) * 4 if width and bits_per_pixel else 0
@@ -497,7 +474,7 @@ def inspect_bmp_preview(path, sample_limit=200000):
         dark = 0
         total = 0
         if pixel_offset > 0 and row_stride > 0 and channels:
-            # BMP 高度为正时像素自底向上；负高度表示自顶向下。
+            # A positive BMP height indicates bottom-up storage. A negative height indicates top-down storage.
             signed_height = int.from_bytes(data[22:26], "little", signed=True)
             top_down = signed_height < 0
             sample_width = min(width, 96)
@@ -512,7 +489,7 @@ def inspect_bmp_preview(path, sample_limit=200000):
                     pixel = data[start:start + channels]
                     if len(pixel) != channels:
                         continue
-                    # BGR(A) -> 亮度；低于 245 视为非白背景，机械线稿可稳定命中。
+                    # Convert BGR(A) to luminance. Values below 245 count as visible linework on a white background.
                     luminance = (pixel[0] * 0.114) + (pixel[1] * 0.587) + (pixel[2] * 0.299)
                     samples.append(tuple(pixel[:3]))
                     dark += int(luminance < 245)
@@ -531,13 +508,13 @@ def inspect_bmp_preview(path, sample_limit=200000):
 
 
 def zoom_to_fit(model):
-    """缩放到适合窗口并刷新图形。"""
+    """Zoom to fit and refresh the graphics."""
     get_com_member(model, "ViewZoomtofit2")
     get_com_member(model, "GraphicsRedraw2")
 
 
 def clear_selection_for_preview(model):
-    """清除选择高亮并重绘，避免绿色选择色覆盖真实外观。"""
+    """Clear selection highlights and redraw the model to reveal its actual appearance."""
     get_com_member(model, "ClearSelection2", True)
     selection_manager = get_com_member(model, "SelectionManager")
     if selection_manager is not None:
@@ -551,7 +528,7 @@ def clear_selection_for_preview(model):
 
 
 def activate_model_for_preview(model):
-    """激活待审查文档，避免 SaveBMP 截到 SolidWorks 当前活动的其他零件/子装配。"""
+    """Activate the document under review so SaveBMP captures the intended part or assembly."""
     if model is None:
         return False
     title = get_com_member(model, "GetTitle")
@@ -574,12 +551,7 @@ def activate_model_for_preview(model):
 
 
 def set_standard_view(model, view_name="isometric"):
-    """
-    设置标准视图方向。
-
-    参数:
-        view_name: "isometric"、"front"、"top"、"right"，也可传 SolidWorks 视图名。
-    """
+    """Set a standard orientation using a view key or the corresponding SOLIDWORKS view name."""
     view_id = STANDARD_VIEWS.get(str(view_name).lower())
     if view_id is None:
         model.ShowNamedView2(str(view_name), -1)
@@ -589,18 +561,9 @@ def set_standard_view(model, view_name="isometric"):
 
 
 def save_preview(model, output_path, view_name="isometric", width=1600, height=1000):
-    """
-    导出当前模型预览图。
+    """Export one model view to a BMP file and return its path.
 
-    参数:
-        model: IModelDoc2 对象
-        output_path: BMP 输出路径
-        view_name: 标准视图方向
-        width: 导出图片宽度
-        height: 导出图片高度
-
-    返回:
-        输出路径字符串
+    Supply the view name and the desired width and height in pixels.
     """
     output_path = _expand_path(output_path)
     if output_path.suffix.lower() != ".bmp":
@@ -612,22 +575,14 @@ def save_preview(model, output_path, view_name="isometric", width=1600, height=1
     clear_selection_for_preview(model)
     ok = model.SaveBMP(str(output_path), int(width), int(height))
     if not ok or not output_path.exists():
-        raise RuntimeError(f"预览图导出失败: {output_path}")
+        raise RuntimeError(f"Could not export a preview to {output_path}")
     return str(output_path)
 
 
 def save_review_previews(model, output_dir, basename="review", views=None):
-    """
-    导出多视角预览图。
+    """Export several model views and return their file paths.
 
-    参数:
-        model: IModelDoc2 对象
-        output_dir: 输出目录
-        basename: 文件名前缀
-        views: 视图列表，默认导出等轴测、前视、俯视、右视
-
-    返回:
-        预览图路径列表
+    The default views are isometric, front, top and right.
     """
     views = views or ("isometric", "front", "top", "right")
     output_dir = _expand_path(output_dir)
@@ -638,7 +593,7 @@ def save_review_previews(model, output_dir, basename="review", views=None):
 
 
 def _feature_health(feature):
-    """@brief 回读 GetErrorCode2 的警告标记；未知证据不解释成致命错误。"""
+    """Read GetErrorCode2 warning flags. Leave unavailable diagnostics unclassified."""
     result = {"error_code": None, "is_warning": None, "health_status": "unknown"}
     try:
         method = getattr(feature, "GetErrorCode2", None)
@@ -667,12 +622,7 @@ def _feature_health(feature):
 
 
 def collect_model_summary(model):
-    """
-    收集基础模型摘要。
-
-    返回:
-        dict，包含标题、类型、特征数量、保存路径等信息。
-    """
+    """Collect the model title, document type, feature count and saved path."""
     features = []
     feature_error = None
     try:
@@ -703,7 +653,7 @@ def collect_model_summary(model):
 
 
 def _unit_vector(values):
-    """@brief 返回三维单位向量；零向量返回 None。"""
+    """Return a 3D unit vector, or None for a zero vector."""
     vector = [float(value) for value in values[:3]]
     length = math.sqrt(sum(value * value for value in vector))
     if length <= 1e-12:
@@ -712,7 +662,7 @@ def _unit_vector(values):
 
 
 def _axis_distance_mm(point_mm, origin_mm, axis):
-    """@brief 计算毫米点到空间轴线的垂直距离。"""
+    """Compute the perpendicular distance in millimeters from a point to a spatial axis."""
     direction = _unit_vector(axis)
     if direction is None:
         return float("inf")
@@ -723,12 +673,10 @@ def _axis_distance_mm(point_mm, origin_mm, axis):
 
 
 def group_coaxial_hole_segments(segments, position_tolerance_mm=0.05, axis_tolerance=1e-5):
-    """
-    @brief 把同轴圆柱孔段归并为简单孔或复合孔证据。
-    @param segments collect_geometry_measurements() 生成的孔段。
-    @param position_tolerance_mm 同轴线距离容差。
-    @param axis_tolerance 轴向平行容差。
-    @return 带 segment_count、diameters_mm 和 feature_kind 的孔组。
+    """Group coaxial cylindrical segments into simple or compound holes.
+
+    Use position_tolerance_mm for axis separation and axis_tolerance for parallelism.
+    Each group records segment_count, diameters_mm and feature_kind.
     """
     groups = []
     for segment in segments:
@@ -764,11 +712,10 @@ def group_coaxial_hole_segments(segments, position_tolerance_mm=0.05, axis_toler
 
 
 def validate_hole_positions(measurements, expected_holes, position_tolerance_mm=0.1, diameter_tolerance_mm=0.05):
-    """
-    @brief 用孔轴线验证期望孔径和孔位，返回逐孔机器验收结果。
+    """Check the diameter and axis position of each expected hole.
 
-    该函数只证明孔径与轴线位置。盲孔深度、通孔状态和沉头类型必须继续使用
-    特征参数回读或创建函数返回的 feature_evidence 交叉验证。
+    Verify blind depth, through-hole status and countersink type separately from
+    the feature parameters or the feature_evidence returned during creation.
     """
     actual = measurements.get("holes") or []
     checks = []
@@ -808,13 +755,11 @@ def validate_hole_positions(measurements, expected_holes, position_tolerance_mm=
 
 
 def collect_geometry_measurements(model):
-    """
-    @brief 从零件 B-Rep 读取包围盒和内部圆柱面，生成制造级机器证据。
-    @param model SolidWorks IModelDoc2/IPartDoc 对象。
-    @return 包含 envelope_mm、holes 和 cylindrical_faces 的字典。
+    """Measure the part envelope and cylindrical faces from its boundary representation.
 
-    `FaceInSurfaceSense=True` 的圆柱面按内部孔壁记录；False 的外圆柱面仍保留在
-    `cylindrical_faces`，但不会被 Reviewer Gate 当作孔径证据。
+    A cylindrical face with FaceInSurfaceSense=True represents an internal wall.
+    The result includes exterior cylinders in cylindrical_faces but excludes them
+    when determining hole diameters.
     """
     measurements = {
         "units": "mm",
@@ -841,9 +786,9 @@ def collect_geometry_measurements(model):
                 "axis_order": "model_xyz",
             }
         else:
-            measurements["errors"].append("GetPartBox(True) 未返回 6 个坐标值")
+            measurements["errors"].append("GetPartBox(True) did not return six coordinates.")
     except Exception as exc:
-        measurements["errors"].append(f"包围盒读取失败: {exc}")
+        measurements["errors"].append(f"Could not read the bounding box. {exc}")
 
     try:
         bodies = get_com_member(model, "GetBodies2", 0, False) or []
@@ -889,9 +834,9 @@ def collect_geometry_measurements(model):
                             evidence["classification_reason"] = "internal cylinder has more than two boundary edges"
                             measurements["slot_arc_candidates"].append(evidence)
                 except Exception as exc:
-                    measurements["errors"].append(f"圆柱面读取失败 body={body_index} face={face_index}: {exc}")
+                    measurements["errors"].append(f"Could not read the cylindrical face at body={body_index} face={face_index}: {exc}")
     except Exception as exc:
-        measurements["errors"].append(f"实体拓扑读取失败: {exc}")
+        measurements["errors"].append(f"Could not read the solid body topology. {exc}")
     measurements["hole_count"] = len(measurements["holes"])
     measurements["hole_groups"] = group_coaxial_hole_segments(measurements["holes"])
     measurements["compound_holes"] = [
@@ -901,19 +846,7 @@ def collect_geometry_measurements(model):
 
 
 def build_review_report(model, output_dir, basename="review", views=None, expected_outputs=None):
-    """
-    生成结构化审查报告数据。
-
-    参数:
-        model: IModelDoc2 对象
-        output_dir: 预览图和报告输出目录
-        basename: 输出文件名前缀
-        views: 需要导出的视图列表
-        expected_outputs: 期望存在的输出文件列表，如 sldprt、step、stl
-
-    返回:
-        dict 审查报告
-    """
+    """Build a structured review report with model details, previews and expected file checks."""
     output_dir = _expand_path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -963,9 +896,9 @@ def build_review_report(model, output_dir, basename="review", views=None, expect
     }
 
     review_notes = [
-        "人工或视觉模型仍需检查预览图中的主体、比例、方向、关键部件、重叠/悬空问题。",
-        "若 previews_not_blank 为 false，优先检查视图缩放、模型是否为空、SaveBMP 是否成功。",
-        "若 expected_outputs_exist 为 false，优先检查保存/导出路径和 COM 错误码。",
+        "Inspect the previews for the main body, proportions, orientation, critical components, overlaps and unsupported geometry.",
+        "If previews_not_blank is false, check the zoom level, confirm the model contains geometry and verify that SaveBMP succeeded.",
+        "If expected_outputs_exist is false, check the save or export paths and the COM error codes.",
     ]
 
     report = {
@@ -985,12 +918,7 @@ def build_review_report(model, output_dir, basename="review", views=None, expect
 
 
 def evaluate_review_report(report):
-    """
-    对结构化审查报告做规则评分。
-
-    返回:
-        dict，包含 status、score、issues、recommendations、manual_review_required。
-    """
+    """Score a review report and return its status, issues, recommendations and manual review flag."""
     checks = report.get("checks", {})
     previews = report.get("previews", [])
     expected_outputs = report.get("expected_outputs", [])
@@ -1012,12 +940,12 @@ def evaluate_review_report(report):
             hard_fail = True
 
     if checks.get("rebuild_succeeded") is False:
-        add_issue("rebuild_failed", "fail", "模型重建失败，无法确认交付状态。", "修复特征错误后重新重建与审查。", 40)
+        add_issue("rebuild_failed", "fail", "The model failed to rebuild. Delivery readiness is unknown.", "Fix the feature errors, rebuild the model and repeat the review.", 40)
     summary = report.get("model") or {}
     if summary.get("faulty_features"):
-        add_issue("feature_errors_present", "fail", "特征树包含已确认的错误特征。", "修复报告列出的特征后重建。", 35)
+        add_issue("feature_errors_present", "fail", "The feature tree contains confirmed errors.", "Fix the listed features and rebuild the model.", 35)
     if summary.get("warning_features") or summary.get("unknown_feature_health"):
-        add_issue("feature_health_review_required", "warn", "特征存在警告或无法取得完整错误证据。", "复核特征错误/警告明细。", 8)
+        add_issue("feature_health_review_required", "warn", "Some features have warnings or incomplete diagnostics.", "Review the feature errors and warnings.", 8)
     envelope = (report.get("cad_spec") or {}).get("envelope_mm")
     if summary.get("type") == 1 and envelope:
         try:
@@ -1027,32 +955,32 @@ def evaluate_review_report(report):
         except (KeyError, TypeError, ValueError):
             valid = False
         if not valid:
-            add_issue("degenerate_envelope", "fail", "零件包络退化或不是有限尺寸。", "确认真实实体存在。", 35)
+            add_issue("degenerate_envelope", "fail", "The part envelope is degenerate or has nonfinite dimensions.", "Confirm that the part contains a solid body.", 35)
     interference = report.get("interference")
     if interference:
         if interference.get("status") == "blocked":
-            add_issue("interference_check_blocked", "warn", "装配体干涉证据读取失败。", "检查完整加载与 CAD 状态。", 8)
+            add_issue("interference_check_blocked", "warn", "Could not retrieve assembly interference results.", "Fully load the assembly and check the SOLIDWORKS session.", 8)
         elif interference.get("interference_count"):
-            add_issue("interference_detected", "warn", "装配体存在干涉，体积与组件详见明细。", "确认是否为有意过盈，否则修复配合。", 20)
+            add_issue("interference_detected", "warn", "The assembly contains interferences. See the details for components and volumes.", "Check for intentional interference fits and correct unintended overlaps or mates.", 20)
     structure = report.get("drawing_structure")
     if structure is not None:
         if structure.get("error_code") == "DRAWING_VIEWS_MISSING" or (structure.get("status") in {"pass", "ok"} and not structure.get("views")):
-            add_issue("drawing_views_missing", "fail", "工程图没有可用视图。", "创建并复核工程图视图。", 35)
+            add_issue("drawing_views_missing", "fail", "The drawing contains no usable views.", "Create the drawing views and inspect them.", 35)
         elif structure.get("status") == "blocked":
-            add_issue("drawing_structure_blocked", "warn", "工程图结构证据无法读取。", "复核工程图结构。", 8)
+            add_issue("drawing_structure_blocked", "warn", "Could not read the drawing structure.", "Review the sheets, views and annotations.", 8)
     layout = report.get("drawing_layout")
     if layout and layout.get("status") not in {"pass", "ok"}:
-        add_issue("drawing_layout_review_required", "warn", "工程图布局仍需复核。", "检查布局明细与最终 PDF。", 8)
+        add_issue("drawing_layout_review_required", "warn", "The drawing layout needs further review.", "Check the layout details and inspect the final PDF.", 8)
     quality = report.get("sketch_quality")
     if quality and quality.get("status") != "pass":
-        add_issue("sketch_quality_review_required", "warn", "建模草图的约束或驱动尺寸未通过回读。", "检查草图约束、Fix 与设计参数后重新验收。", 10)
+        add_issue("sketch_quality_review_required", "warn", "Sketch constraints or driving dimensions could not be verified.", "Review sketch constraints, fixed entities and design parameters, then repeat verification.", 10)
 
     if not checks.get("model_available"):
         add_issue(
             "model_missing",
             "fail",
-            "没有可审查的 SolidWorks 模型对象。",
-            "先确认连接成功并打开或新建了有效文档。",
+            "No SOLIDWORKS model is available for review.",
+            "Verify the connection and open or create a valid document.",
             40,
         )
 
@@ -1060,8 +988,8 @@ def evaluate_review_report(report):
         add_issue(
             "previews_missing",
             "fail",
-            "预览图未成功生成。",
-            "检查 SaveBMP、输出目录权限、模型视图是否可见。",
+            "Preview generation failed.",
+            "Check SaveBMP, output folder permissions and model view visibility.",
             35,
         )
 
@@ -1069,8 +997,8 @@ def evaluate_review_report(report):
         add_issue(
             "previews_blank",
             "fail",
-            "至少一张预览图疑似空白。",
-            "检查模型是否为空、是否缩放到合适窗口、是否只停留在草图状态。",
+            "At least one preview appears blank.",
+            "Check whether the model is empty or still in sketch mode, then zoom to fit.",
             35,
         )
 
@@ -1078,8 +1006,8 @@ def evaluate_review_report(report):
         add_issue(
             "expected_outputs_missing",
             "fail",
-            "期望输出文件不存在或大小为 0。",
-            "重新检查保存/导出路径和 SolidWorks SaveAs 错误码。",
+            "An expected output file is missing or empty.",
+            "Check the output paths and SOLIDWORKS SaveAs error codes.",
             30,
         )
 
@@ -1087,8 +1015,8 @@ def evaluate_review_report(report):
         add_issue(
             "expected_outputs_not_declared",
             "warn",
-            "未声明期望输出文件，无法验证交付物是否完整。",
-            "调用 run_review() 时传入 expected_outputs。",
+            "No expected output files were specified. The completeness of the delivery is unknown.",
+            "Pass expected_outputs to run_review().",
             8,
         )
 
@@ -1096,8 +1024,8 @@ def evaluate_review_report(report):
         add_issue(
             "feature_summary_unavailable",
             "warn",
-            "无法读取特征树摘要。",
-            "若几何预览正常可继续；若需调试特征树，检查 COM 成员兼容性。",
+            "Could not read the feature tree summary.",
+            "Continue if the geometry preview is correct. Check COM member compatibility when diagnosing feature tree issues.",
             8,
         )
 
@@ -1105,8 +1033,8 @@ def evaluate_review_report(report):
         add_issue(
             "too_few_previews",
             "warn",
-            "预览视角过少，难以判断三维几何。",
-            "至少导出 isometric/front/top/right 四个视角。",
+            "Too few views are available to assess the 3D geometry.",
+            "Export at least the isometric, front, top and right views.",
             8,
         )
 
@@ -1115,8 +1043,8 @@ def evaluate_review_report(report):
             add_issue(
                 "preview_file_too_small",
                 "warn",
-                f"预览图文件过小: {preview.get('path')}",
-                "确认 BMP 是否完整导出，必要时重新导出预览图。",
+                f"Unusually small preview file at {preview.get('path')}",
+                "Check whether the BMP was exported completely. Export the preview again if needed.",
                 5,
             )
         if preview.get("width") and preview.get("height"):
@@ -1124,8 +1052,8 @@ def evaluate_review_report(report):
                 add_issue(
                     "preview_resolution_low",
                     "warn",
-                    f"预览图分辨率偏低: {preview.get('path')}",
-                    "使用默认 1600x1000 或更高分辨率导出。",
+                    f"Low-resolution preview at {preview.get('path')}",
+                    "Export at the default resolution of 1600 by 1000 pixels or higher.",
                     4,
                 )
 
@@ -1134,8 +1062,8 @@ def evaluate_review_report(report):
             add_issue(
                 "output_file_too_small",
                 "warn",
-                f"输出文件过小: {output.get('path')}",
-                "检查文件是否只是空壳或导出失败残留。",
+                f"Unusually small output file at {output.get('path')}",
+                "Check for an empty placeholder or an incomplete export.",
                 6,
             )
 
@@ -1153,17 +1081,12 @@ def evaluate_review_report(report):
         "issues": issues,
         "recommendations": list(dict.fromkeys(recommendations)),
         "manual_review_required": True,
-        "manual_review_reason": "规则评分只能发现明显失败，最终几何是否符合用户意图仍需查看预览图或截图。",
+        "manual_review_reason": "Automated scoring catches obvious failures. Compare previews or screenshots with the requested geometry before accepting the model.",
     }
 
 
 def write_review_report(report, output_path):
-    """
-    写入 JSON 审查报告。
-
-    返回:
-        报告路径字符串
-    """
+    """Write the JSON review report and return its path."""
     output_path = _expand_path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as file:
@@ -1172,12 +1095,7 @@ def write_review_report(report, output_path):
 
 
 def write_markdown_summary(report, output_path):
-    """
-    写入 Markdown 审查摘要。
-
-    返回:
-        摘要路径字符串
-    """
+    """Write a Markdown review summary and return its path."""
     output_path = _expand_path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     evaluation = report.get("evaluation", {})
@@ -1221,12 +1139,7 @@ def write_markdown_summary(report, output_path):
 
 
 def run_review(model, output_dir, basename="review", views=None, expected_outputs=None):
-    """
-    一站式运行自审查并写入 `review_report.json`。
-
-    返回:
-        (report, report_path)
-    """
+    """Run the review, write JSON and Markdown files, and return the report and its path."""
     output_dir = _expand_path(output_dir)
     report = build_review_report(
         model,
@@ -1243,27 +1156,27 @@ def run_review(model, output_dir, basename="review", views=None, expected_output
 
 
 def _parse_args():
-    """解析命令行参数。"""
-    parser = argparse.ArgumentParser(description="导出 SolidWorks 多视角预览图并生成结构化自审查报告。")
-    parser.add_argument("--file", help="要打开并审查的 SolidWorks 文件；不传则审查当前活动文档。")
-    parser.add_argument("--output-dir", required=True, help="预览图和 review_report.json 输出目录。")
-    parser.add_argument("--basename", default="review", help="输出文件名前缀。")
-    parser.add_argument("--views", default="isometric,front,top,right", help="逗号分隔的视图列表。")
-    parser.add_argument("--expected", action="append", default=[], help="期望存在的输出文件，可重复传入。")
-    parser.add_argument("--version", type=int, help="SolidWorks 年份，例如 2024。")
-    parser.add_argument("--silent-open", action="store_true", help="静默打开 --file。")
-    parser.add_argument("--fail-on-warn", action="store_true", help="warn 也返回非零退出码。")
+    """Parse command-line arguments."""
+    parser = argparse.ArgumentParser(description="Export SOLIDWORKS previews from several viewpoints and generate a structured review report.")
+    parser.add_argument("--file", help="SOLIDWORKS file to open and review. Omit to review the active document.")
+    parser.add_argument("--output-dir", required=True, help="Output directory for previews, the JSON report and the Markdown summary.")
+    parser.add_argument("--basename", default="review", help="Output filename prefix.")
+    parser.add_argument("--views", default="isometric,front,top,right", help="Comma-separated list of view names.")
+    parser.add_argument("--expected", action="append", default=[], help="Expected output file. Repeat this option for additional files.")
+    parser.add_argument("--version", type=int, help="SOLIDWORKS release year, such as 2024.")
+    parser.add_argument("--silent-open", action="store_true", help="Open the file specified by --file silently.")
+    parser.add_argument("--fail-on-warn", action="store_true", help="Return a nonzero exit code for warnings as well as errors.")
     return parser.parse_args()
 
 
 def main():
-    """命令行入口。"""
+    """Run the command-line review."""
     args = _parse_args()
     sw, model = connect_solidworks(version=args.version)
     if args.file:
         model = open_document(sw, args.file, silent=args.silent_open, raise_on_error=True)
     if model is None:
-        raise RuntimeError("没有可审查的活动 SolidWorks 文档")
+        raise RuntimeError("No active SOLIDWORKS document is available for review.")
 
     views = [item.strip() for item in args.views.split(",") if item.strip()]
     report, report_path = run_review(
@@ -1274,11 +1187,11 @@ def main():
         expected_outputs=args.expected,
     )
     evaluation = report["evaluation"]
-    print(f"报告: {report_path}")
-    print(f"摘要: {report.get('summary_path')}")
-    print(f"状态: {evaluation['status']} / 分数: {evaluation['score']}")
+    print(f"Report saved to {report_path}")
+    print(f"Summary saved to {report.get('summary_path')}")
+    print(f"Review status {evaluation['status']} / Score {evaluation['score']}")
     if evaluation["issues"]:
-        print("问题:")
+        print("Issues")
         for issue in evaluation["issues"]:
             print(f"- [{issue['severity']}] {issue['code']}: {issue['message']}")
     if evaluation["status"] == "fail":

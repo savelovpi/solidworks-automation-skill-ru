@@ -1,0 +1,26 @@
+{
+  "ESKD": {
+    "drawing": "ESKD/Drawing.drwdot",
+    "sheets": {
+      "A0": "ESKD/A0.slddrt",
+      "A1": "ESKD/A1.slddrt",
+      "A2": "ESKD/A2.slddrt",
+      "A3": "ESKD/A3.slddrt",
+      "A4": "ESKD/A4.slddrt"
+    },
+    "bom": "ESKD/BOM.sldbomtbt",
+    "draftingStandard": "ESKD/Standard.sldstd"
+  },
+  "ISO": {
+    "drawing": "ISO/Drawing.drwdot",
+    "sheets": {
+      "A0": "ISO/A0.slddrt",
+      "A1": "ISO/A1.slddrt",
+      "A2": "ISO/A2.slddrt",
+      "A3": "ISO/A3.slddrt",
+      "A4": "ISO/A4.slddrt"
+    },
+    "bom": "ISO/BOM.sldbomtbt",
+    "draftingStandard": "ISO/Standard.sldstd"
+  }
+}

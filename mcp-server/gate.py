@@ -1,9 +1,4 @@
-"""发现模式与原生直调共用的唯一网关。
-
-FastMCP 的 ``list_tools`` / ``call_tool`` 都在调用时读取 ``self._tool_manager``，
-所以把注册表换成这个代理，就同时覆盖 stdio 和 streamable-http，也覆盖"客户端
-直接点名调用被隐藏的原工具"这条绕过路径。
-"""
+"""Single dispatch point for visible and hidden FastMCP tools."""
 from __future__ import annotations
 
 import logging
@@ -12,16 +7,17 @@ import secrets
 import threading
 import weakref
 from contextlib import nullcontext
-from typing import Any, Sequence
+from typing import Any
 
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ClientCapabilities, ElicitationCapability, Tool as MCPTool
 from pydantic import BaseModel
 
 import policy
+import workspace
 from approval import ApprovalError, ApprovalLedger
 from discovery import ToolCatalog
-from document_identity import DocumentIdentity, DocumentIdentityError, bind_document
+from document_identity import DocumentIdentity, bind_document, guard_active
 
 logger = logging.getLogger("solidworks_mcp.gate")
 
@@ -29,7 +25,7 @@ DISCOVERY_TOOLS = ("sw_search_tools", "sw_describe_tool", "sw_call_tool")
 
 MODES = ("full", "search")
 APPROVAL_MODES = ("auto", "task", "server", "client", "elicit", "off")
-_EXTERNAL_APPROVAL_MODES = ("task", "client", "off")
+_STRICT_MODES = ("server", "elicit")
 
 
 class _Confirm(BaseModel):
@@ -37,27 +33,28 @@ class _Confirm(BaseModel):
 
 
 class ToolGate:
-    """注册表代理：控制可见性，并在执行前统一做策略与审批。"""
+    """Apply identical limits to direct calls and catalog dispatch."""
 
     def __init__(self, manager: Any, *, mode: str = "search", approval_mode: str = "auto",
                  ledger: ApprovalLedger | None = None):
         if mode not in MODES:
-            raise ValueError(f"SW_MCP_DISCOVERY 只能是 {'/'.join(MODES)}，收到 {mode!r}")
+            raise ValueError(f"SW_MCP_DISCOVERY must be {'/'.join(MODES)}, got {mode!r}")
         if approval_mode not in APPROVAL_MODES:
-            raise ValueError(f"SW_MCP_APPROVAL 只能是 {'/'.join(APPROVAL_MODES)}，收到 {approval_mode!r}")
+            raise ValueError(f"SW_MCP_APPROVAL must be {'/'.join(APPROVAL_MODES)}, got {approval_mode!r}")
         if mode == "search" and approval_mode == "client":
-            raise ValueError("发现模式不能使用 client 审批：客户端只能看到通用入口，无法按原工具审批。")
+            raise ValueError("Search mode cannot use client approval for hidden tools.")
         self._manager = manager
         self.mode = mode
         self.approval_mode = "task" if (approval_mode == "auto" and mode == "search") else (
             "client" if approval_mode == "auto" else approval_mode)
-        # 注册工具、打包与只读调用不应在用户目录中创建审批账本。
+        # Create the approval ledger only when an approval is needed.
         self._ledger = ledger
         self._catalog: ToolCatalog | None = None
         self._catalog_size = -1
         self._internal_subject = secrets.token_hex(16)
         self._subjects: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
         self._subjects_lock = threading.Lock()
+        self._documents: dict[str, set[tuple[int, str]]] = {}
 
     @property
     def ledger(self) -> ApprovalLedger:
@@ -66,7 +63,7 @@ class ToolGate:
         return self._ledger
 
     def _subject(self, context: Any) -> str:
-        """绑定服务端会话，而不是信任模型传入的客户端标识。"""
+        """Derive the approval subject from the server session."""
         if context is None:
             return self._internal_subject
         try:
@@ -76,14 +73,14 @@ class ToolGate:
                 if subject is None:
                     subject = secrets.token_hex(16)
                     self._subjects[session] = subject
+                    weakref.finalize(session, self._documents.pop, subject, None)
                 return subject
         except (AttributeError, TypeError, ValueError) as exc:
-            raise ToolError("无法绑定审批到当前客户端会话，拒绝执行。") from exc
+            raise ToolError("Cannot bind the request to this MCP session.") from exc
 
-    # ------------------------------------------------------------ 注册表代理
     @property
     def _tools(self) -> dict[str, Any]:
-        """打包脚本需要读取完整注册表，发现模式不能影响发布产物。"""
+        """Expose the full registry to packaging tools."""
         return self._manager._tools
 
     def add_tool(self, *args: Any, **kwargs: Any) -> Any:
@@ -104,7 +101,6 @@ class ToolGate:
             return [tool for tool in tools if tool.name not in DISCOVERY_TOOLS]
         return [tool for tool in tools if tool.name in DISCOVERY_TOOLS]
 
-    # ------------------------------------------------------------ 检索
     def catalog(self) -> ToolCatalog:
         tools = [tool for tool in self._manager.list_tools() if tool.name not in DISCOVERY_TOOLS]
         if self._catalog is None or len(tools) != self._catalog_size:
@@ -125,89 +121,101 @@ class ToolGate:
         for item in results:
             effect, _ = policy.classify(item["name"])
             item["effect"] = effect.value
-            blocked = self._blocked_reason(item["name"])
-            item["available"] = blocked is None
-            if (self.approval_mode not in _EXTERNAL_APPROVAL_MODES
-                    and policy.supports_document_identity(item["name"])):
-                item["document_target_required"] = True
-            if blocked:
-                item["blocked_reason"] = blocked
+            item["available"] = True
+            if policy.supports_document_identity(item["name"]):
+                item["checks_active_document"] = True
         return results
 
     def describe(self, name: str) -> dict[str, Any] | None:
         tool = self.catalog().describe(name)
         if tool is None:
             return None
-        view = {key: tool[key] for key in ("name", "title", "description", "inputSchema", "outputSchema", "annotations", "icons", "_meta") if key in tool}
+        view = {key: tool[key] for key in ("name", "title", "description", "inputSchema",
+                "outputSchema", "annotations", "icons", "_meta") if key in tool}
         effect, note = policy.classify(name)
         view["effect"] = effect.value
-        view["approval_required"] = (policy.requires_approval(effect)
-                                     and self.approval_mode not in _EXTERNAL_APPROVAL_MODES)
+        view["approval_required"] = (self.approval_mode != "off"
+                                     and (effect is policy.Effect.DESTRUCTIVE
+                                          or self.approval_mode in _STRICT_MODES and policy.requires_approval(effect)))
         view["approval_mode"] = self.approval_mode
-        if (self.approval_mode not in _EXTERNAL_APPROVAL_MODES
-                and policy.supports_document_identity(name)):
-            view["document_target_required"] = True
-            view["document_target_note"] = "通过 sw_call_tool 提供已保存文档的绝对路径和 SolidWorks 进程 ID。"
+        view["available"] = True
+        view["approval_for_overwrites"] = self.approval_mode != "off"
+        if policy.supports_document_identity(name):
+            view["checks_active_document"] = True
+            view["document_target_note"] = (
+                "Optionally supply document_target with process_id and absolute path via sw_call_tool. "
+                "The active model is checked under lock in both modes."
+            )
         if note:
             view["policy_note"] = note
-        blocked = self._blocked_reason(name)
-        view["available"] = blocked is None
-        if blocked:
-            view["blocked_reason"] = blocked
         return view
 
-    def _blocked_reason(self, name: str) -> str | None:
-        if (self.approval_mode not in _EXTERNAL_APPROVAL_MODES
-                and policy.needs_active_document_identity(name)
-                and not policy.supports_document_identity(name)):
-            return (
-                f"已阻止：{name} 依赖 SolidWorks 活动文档；当前服务端审批无法绑定并复核文档身份。"
-                "请使用具有可信逐工具审批的原生模式，或等待文档身份绑定功能。"
-            )
-        return None
-
-    # ------------------------------------------------------------ 执行
     async def call_tool(self, name: str, arguments: dict[str, Any] | None,
                         context: Any = None, convert_result: bool = False,
                         document_target: dict[str, Any] | None = None) -> Any:
-        arguments = arguments or {}
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            raise ToolError("Tool arguments must be a JSON object.")
         if name in DISCOVERY_TOOLS:
             return await self._manager.call_tool(name, arguments, context=context, convert_result=convert_result)
-
         effect, note = policy.classify(name, arguments)
         if effect is policy.Effect.UNKNOWN:
-            raise ToolError(
-                f"工具 {name} 未登记副作用等级，服务端拒绝执行。"
-                "请先在 mcp-server/policy.py 补充分级后再发布。"
-            )
+            raise ToolError(note)
+        subject = self._subject(context)
+        documents = self._documents.setdefault(subject, set())
+        try:
+            with workspace.bind_call(name, arguments, documents) as state:
+                return await self._dispatch(state, subject, effect, note, document_target, context, convert_result)
+        except (ValueError, TypeError, OSError, ApprovalError, RecursionError) as exc:
+            raise ToolError(f"Operation refused: {exc}") from exc
 
-        blocked = self._blocked_reason(name)
-        if blocked:
-            raise ToolError(blocked)
-
+    async def _dispatch(self, state: workspace.Call, subject: str, effect: policy.Effect,
+                        note: str, document_target: dict[str, Any] | None, context: Any,
+                        convert_result: bool) -> Any:
+        name, arguments = state.tool, state.arguments
+        active = policy.needs_active_document_identity(name)
+        edit = effect is not policy.Effect.READ and name not in {
+            "solidworks_export_active", "solidworks_export_assembly_bom",
+            "solidworks_review_active", "solidworks_pack_and_go",
+        }
+        state.editing_active = edit and (name != "solidworks_close_documents"
+                                         or bool(arguments.get("params", {}).get("save_changes")))
         identity = None
-        approval_arguments: dict[str, Any] = arguments
-        if document_target is not None and policy.needs_active_document_identity(name) and not policy.supports_document_identity(name):
-            raise ToolError(f"{name} 暂不支持 document_target 校验，无法使用此目标参数。")
-        if (policy.supports_document_identity(name)
-                and (self.approval_mode not in _EXTERNAL_APPROVAL_MODES or document_target is not None)):
-            if not isinstance(document_target, dict) or set(document_target) != {"process_id", "path"}:
-                raise ToolError("该操作需要 document_target：已保存文档绝对路径 path 和 SolidWorks 进程 ID process_id。")
-            try:
-                identity = DocumentIdentity.create(document_target["process_id"], document_target["path"])
-            except DocumentIdentityError as exc:
-                raise ToolError(str(exc)) from exc
-            approval_arguments = {"arguments": arguments, "document_target": {
-                "process_id": identity.process_id, "path": identity.path,
-            }}
+        approval_args: dict[str, Any] = {"arguments": arguments}
+        if state.overwrites:
+            approval_args["overwrite_paths"] = sorted(state.overwrites)
+        if document_target is not None:
+            if (not active or not isinstance(document_target, dict)
+                    or set(document_target) != {"process_id", "path"}):
+                raise ToolError("Use document_target only for active tools, with process_id and path.")
+            workspace.check_path(document_target["path"], write=edit)
+            identity = DocumentIdentity.create(document_target["process_id"], document_target["path"])
+            approval_args["document_target"] = {"path": identity.path, "process_id": identity.process_id}
 
-        if policy.requires_approval(effect) and self.approval_mode not in _EXTERNAL_APPROVAL_MODES:
-            subject = self._subject(context)
-            allowed = await self._authorize(name, approval_arguments, effect, note, context, subject)
-            if not allowed:
-                raise ToolError(allowed_reason(self.ledger, name, approval_arguments, effect, subject))
+        prompt = (
+            self.approval_mode != "off" and policy.requires_approval(effect)
+            and (self.approval_mode in _STRICT_MODES or state.overwrites
+                 or policy.high_risk(name, arguments, effect))
+        )
+        if prompt and (not active or identity):
+            if not await self._authorize(name, approval_args, effect, note, context, subject):
+                raise ToolError(allowed_reason(self.ledger, name, approval_args, effect, subject))
 
-        with bind_document(identity) if identity else nullcontext():
+        def verify(pid: int, path: str, title: str | None) -> None:
+            # When the client hasn't supplied an explicit target, only this
+            # locked lookup knows the document the approval must describe.
+            workspace.check_active(pid, path, title, write=edit)
+            if prompt and identity is None:
+                target = {"process_id": pid, "path": path}
+                if not path:
+                    target["unsaved_title"] = title
+                request = {**approval_args, "document_target": target}
+                if self.ledger.consume(name, request, subject=subject) is None:
+                    raise ToolError(allowed_reason(self.ledger, name, request, effect, subject))
+
+        with (bind_document(identity) if identity else nullcontext()), (
+                guard_active(verify) if active else nullcontext()):
             return await self._manager.call_tool(name, arguments, context=context, convert_result=convert_result)
 
     async def _authorize(self, name: str, arguments: dict[str, Any], effect: policy.Effect,
@@ -220,7 +228,7 @@ class ToolGate:
 
     async def _confirm_via_client(self, name: str, arguments: dict[str, Any], effect: policy.Effect,
                                   note: str, context: Any) -> bool:
-        """走 MCP 用户交互向人确认；客户端不支持时按未批准处理。"""
+        """Require explicit confirmation. Unsupported clients fall back to the ledger."""
         if context is None:
             return False
         try:
@@ -230,39 +238,38 @@ class ToolGate:
             return False
         if not capabilities:
             return False
-        # 不能让用户在看不到完整参数时批准操作。超出交互消息的安全上限时，
-        # 转入带外审批，让审批端展示完整参数，而不是静默截断。
+        # Never ask for confirmation with a truncated payload.
         parameters = json.dumps(arguments, ensure_ascii=False, sort_keys=True, default=str)
         if len(parameters) > 4000:
-            logger.warning("审批参数过长，不能通过 elicitation 完整展示")
+            logger.warning("Approval arguments exceed the elicitation display limit.")
             return False
         targets = policy.targets(arguments)
         message = (
-            f"SolidWorks MCP 请求执行写操作。\n工具: {name}\n等级: {effect.value}\n"
-            f"参数: {parameters}"
-            + (f"\n目标: {', '.join(targets)}" if targets else "")
-            + (f"\n注意: {note}" if note else "")
+            f"SOLIDWORKS MCP requests permission to write.\nTool: {name}\nEffect: {effect.value}\n"
+            f"Arguments: {parameters}"
+            + (f"\nTargets: {', '.join(targets)}" if targets else "")
+            + (f"\nNote: {note}" if note else "")
         )
         try:
             result = await context.elicit(message=message, schema=_Confirm)
-        except Exception as exc:  # 客户端可能在运行中拒绝交互
-            logger.warning("elicitation 失败: %s", exc)
+        except Exception as exc:
+            logger.warning("Elicitation failed: %s", exc)
             return False
         return result.action == "accept" and bool(result.data.approve)
 
 
 def allowed_reason(ledger: ApprovalLedger, name: str, arguments: dict[str, Any],
                    effect: policy.Effect, subject: str | None = None) -> str:
-    """未批准时返回给模型的阻塞说明，包含可执行的人工批准步骤。"""
+    """Explain how a person can review an exact one-use request."""
     try:
         request = ledger.request(name, arguments, effect.value, subject=subject)
-        request_id = request["id"]
-        detail = f"审批请求 {request_id}（{int(request['expires_at'] - request['created_at'])} 秒内有效）"
-    except ApprovalError as exc:  # 账本不可写时不能假装只是"等待批准"
-        return f"工具 {name} 需要人工批准，但审批账本不可用：{exc}"
+    except ApprovalError as exc:
+        return f"Approval required for {name}. Ledger unavailable: {exc}"
+    ttl = int(request["expires_at"] - request["created_at"])
     return (
-        f"已阻止：{name} 属于 {effect.value} 操作，需要人工批准后才会执行。\n"
-        f"{detail}\n"
-        f"请在 MCP 服务端所在机器的安装目录打开终端，运行：python scripts/sw_mcp_approve.py approve {request_id}\n"
-        f"然后用完全相同的参数重试；参数一旦变化，原批准不再适用。"
+        f"Human approval required for {name} ({effect.value}). No action taken. "
+        f"Only the user may approve. Review the arguments in an interactive terminal "
+        f"on the server within {ttl} seconds:\n"
+        f"python scripts/sw_mcp_approve.py approve {request['id']}\n"
+        "Then retry the same request in this session. Do not run the approval command as an agent."
     )

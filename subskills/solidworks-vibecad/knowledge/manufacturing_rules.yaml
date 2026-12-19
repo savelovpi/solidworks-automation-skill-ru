@@ -50,6 +50,8 @@ cnc_defaults:
     M5: 5.5
     M6: 6.6
     M8: 9.0
+    M10: 11.0
+    M12: 13.0
   slot:
     min_end_radius: 1.5
     default_end_radius: 3.0
@@ -59,13 +61,12 @@ cnc_defaults:
 
 feature_order:
   cnc_mount:
-    - close_same_name_documents
     - new_part
     - base_plate
     - bosses_or_raised_pads
     - outer_fillet_and_chamfer
-    - pockets
     - through_holes
+    - pockets
     - counterbores
     - threaded_holes
     - slots

@@ -1,4 +1,4 @@
-"""自动主视和原生派生视图的规格、投影与几何复核。"""
+"""Verify specifications, projections and geometry for automatic front and derived views."""
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +11,7 @@ from scripts.sw_drawing_views import _oriented_model_size, derived_view_matches,
 def spec():
     return {
         "schemaVersion": "1.0", "sourceModel": "C:/cad/cavity.sldprt", "documentType": "part",
-        "standard": "GB_T", "projection": "first_angle", "paperSize": "A2", "scale": "1:1",
+        "standard": "ESKD", "projection": "first_angle", "paperSize": "A2", "scale": "1:1",
         "views": {
             "front": {"orientation": "auto"}, "top": {}, "right": {},
             "sections": [{"id": "A", "parentView": "front", "axis": "vertical", "throughMm": [0, 0, 0],
@@ -94,7 +94,7 @@ def test_sheet_coordinates_account_for_parent_view_scale(monkeypatch):
 
 
 def test_top_as_main_view_requires_parent_relative_projections():
-    front = SimpleNamespace(Name="Front", Type=7, GetOrientationName="*上视", Position=(0.28, 0.27),
+    front = SimpleNamespace(Name="Front", Type=7, GetOrientationName="*Top", Position=(0.28, 0.27),
                             ModelToViewTransform=SimpleNamespace(ArrayData=transform(TOP_AS_FRONT)))
     top = SimpleNamespace(Type=4, GetBaseView=front, Position=(0.28, 0.16),
                           ModelToViewTransform=SimpleNamespace(ArrayData=transform((1, 0, 0, 0, -1, 0, 0, 0, -1))))
@@ -105,18 +105,18 @@ def test_top_as_main_view_requires_parent_relative_projections():
     assert _oriented_model_size([120, 24, 80], transform(TOP_AS_FRONT)) == [120, 80, 24]
     verify_projected_views(views, selection, "first_angle")
     right.ModelToViewTransform.ArrayData = transform((0, 0, -1, 1, 0, 0, 0, -1, 0))
-    with pytest.raises(RuntimeError, match="投影方向"):
+    with pytest.raises(RuntimeError, match="projection direction"):
         verify_projected_views(views, selection, "first_angle")
 
 
 def test_automatic_main_view_with_optional_bottom_left_and_isometric():
-    front = SimpleNamespace(Name="Front", Type=7, GetOrientationName="*上视", Position=(0.28, 0.27),
+    front = SimpleNamespace(Name="Front", Type=7, GetOrientationName="*Top", Position=(0.28, 0.27),
                             ModelToViewTransform=SimpleNamespace(ArrayData=transform(TOP_AS_FRONT)))
     bottom = SimpleNamespace(Type=4, GetBaseView=front, Position=(0.28, 0.16),
                              ModelToViewTransform=SimpleNamespace(ArrayData=transform(IDENTITY)))
     left = SimpleNamespace(Type=4, GetBaseView=front, Position=(0.14, 0.27),
                            ModelToViewTransform=SimpleNamespace(ArrayData=transform((0, 0, -1, 1, 0, 0, 0, -1, 0))))
-    iso = SimpleNamespace(Type=7, GetOrientationName="*等轴测")
+    iso = SimpleNamespace(Type=7, GetOrientationName="*Isometric")
     selection = {"selected": {"orientation": "top"}}
     verify_projected_views({"front": front, "bottom": bottom, "left": left, "isometric": iso}, selection, "third_angle")
 

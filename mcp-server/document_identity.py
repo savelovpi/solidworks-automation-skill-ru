@@ -1,9 +1,4 @@
-"""活动文档目标的显式绑定与核验；不负责读取 COM 或批准用户操作。
-
-PID 与规范化的已保存文档路径用于定位执行目标，并不证明文档内容没有变化，
-也不构成对同系统用户进程的安全隔离。调用方必须在 CAD 操作锁内取得真实
-PID 和活动文档路径，验证后使用同一个模型对象执行操作。
-"""
+"""Verify a saved model by process and path, under the SOLIDWORKS operation lock."""
 from __future__ import annotations
 
 import contextvars
@@ -15,34 +10,34 @@ from typing import Iterator
 
 
 class DocumentIdentityError(ValueError):
-    """目标无效、未绑定或与实际活动文档不一致。"""
+    """Invalid, missing or mismatched document target."""
 
 
 def _path(value: object) -> str:
     if not isinstance(value, str) or not value or value != value.strip() or "\x00" in value:
-        raise DocumentIdentityError("文档路径必须是有效的非空绝对路径。")
+        raise DocumentIdentityError("A non-empty absolute document path is required.")
     if any(character in value for character in ("*", "?")):
-        raise DocumentIdentityError("文档路径不能包含通配符。")
+        raise DocumentIdentityError("Wildcards in a document path are not allowed.")
     candidate = Path(value)
     if not candidate.is_absolute():
-        raise DocumentIdentityError("文档路径必须是绝对路径；未保存文档不能使用此验证。")
+        raise DocumentIdentityError("The target must have an absolute path.")
     if candidate.suffix.lower() not in {".sldprt", ".sldasm", ".slddrw"}:
-        raise DocumentIdentityError("目标必须是已保存的 SolidWorks 原生文档路径。")
+        raise DocumentIdentityError("Expected a saved native SOLIDWORKS document.")
     try:
         return os.path.normcase(str(candidate.resolve(strict=False)))
     except (OSError, RuntimeError, ValueError) as exc:
-        raise DocumentIdentityError("文档路径无法规范化。") from exc
+        raise DocumentIdentityError("Cannot normalize the document path.") from exc
 
 
 def _pid(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise DocumentIdentityError("SolidWorks 进程 ID 必须是正整数。")
+        raise DocumentIdentityError("SOLIDWORKS process ID must be a positive integer.")
     return value
 
 
 @dataclass(frozen=True)
 class DocumentIdentity:
-    """审批绑定的 SolidWorks 进程及已保存文档路径。"""
+    """Process and path identifying the approved document."""
 
     process_id: int
     path: str
@@ -56,11 +51,11 @@ class DocumentIdentity:
         return cls(process_id, path)  # type: ignore[arg-type]
 
     def verify(self, process_id: object, path: object) -> None:
-        """核对实际活动文档；调用方应在执行锁内立即使用已取回的模型对象。"""
+        """Verify the actual model immediately before its use under lock."""
         if _pid(process_id) != self.process_id:
-            raise DocumentIdentityError("SolidWorks 进程与批准时的目标不一致。")
+            raise DocumentIdentityError("SOLIDWORKS process differs from the approved target.")
         if _path(path) != self.path:
-            raise DocumentIdentityError("活动文档与批准时的目标不一致。")
+            raise DocumentIdentityError("Active document differs from the approved target.")
 
 
 _target: contextvars.ContextVar[DocumentIdentity | None] = contextvars.ContextVar(
@@ -70,9 +65,9 @@ _target: contextvars.ContextVar[DocumentIdentity | None] = contextvars.ContextVa
 
 @contextmanager
 def bind_document(identity: DocumentIdentity) -> Iterator[None]:
-    """把经批准的目标绑定到本次调用上下文，退出时恢复上层上下文。"""
+    """Bind an explicit document identity to this call."""
     if not isinstance(identity, DocumentIdentity):
-        raise DocumentIdentityError("缺少有效的批准文档身份。")
+        raise DocumentIdentityError("Invalid document identity.")
     token = _target.set(identity)
     try:
         yield
@@ -80,14 +75,29 @@ def bind_document(identity: DocumentIdentity) -> Iterator[None]:
         _target.reset(token)
 
 
-def verify_bound_document(process_id: object, path: object) -> None:
-    """验证当前调用所绑定的目标；缺少绑定时失败关闭。"""
+_guard = contextvars.ContextVar("solidworks_active_guard", default=None)
+
+
+@contextmanager
+def guard_active(callback) -> Iterator[None]:
+    """Install a synchronous guard for the model returned by the COM worker."""
+    token = _guard.set(callback)
+    try:
+        yield
+    finally:
+        _guard.reset(token)
+
+
+def verify_bound_document(process_id: object, path: object, title: str | None = None) -> None:
     identity = _target.get()
-    if identity is None:
-        raise DocumentIdentityError("该调用没有绑定获批准的文档身份。")
-    identity.verify(process_id, path)
+    guard = _guard.get()
+    if guard is not None:
+        guard(_pid(process_id), path, title)
+    if identity is not None:
+        identity.verify(process_id, path)
+    elif guard is None:
+        raise DocumentIdentityError("No document binding for this call.")
 
 
 def has_bound_document() -> bool:
-    """兼容完整模式：仅在服务端审批调用中强制执行目标核验。"""
-    return _target.get() is not None
+    return _target.get() is not None or _guard.get() is not None

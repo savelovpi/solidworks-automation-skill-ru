@@ -1,4 +1,4 @@
-"""在临时目录创建带配合的两层装配体并探索副本引用替换。"""
+"""Solidworks nested mate probe regression."""
 from pathlib import Path
 import shutil
 import sys
@@ -33,10 +33,10 @@ def main():
             with sketch(model, "Front Plane") as ref:
                 sketch_rectangle(model, 0, 0, .02 + index * .01, .01)
             if not extrude_boss(model, ref, .005):
-                raise RuntimeError("零件拉伸失败")
+                raise RuntimeError("Part extrusion failed")
             path = src / f"{root.name}_part{index}.sldprt"
             if not session.save(model, str(path)):
-                raise RuntimeError("零件保存失败")
+                raise RuntimeError("Could not save part")
             session.close(model=model)
             paths.append(path)
         for path in paths:
@@ -44,32 +44,32 @@ def main():
         sub = session.new_assembly()
         subpath = src / f"{root.name}_sub.sldasm"
         if not session.save(sub, str(subpath)):
-            raise RuntimeError("初始子装配体保存失败")
+            raise RuntimeError("Could not save initial subassembly")
         print("sub title", get_com_member(sub, "GetTitle"), "path", get_com_member(sub, "GetPathName"), flush=True)
         comps = [add_component(sub, str(path), x=index * .04, sw=session.sw) for index, path in enumerate(paths)]
         if not all(comps):
-            raise RuntimeError("子装配体组件添加失败")
-        entities = [get_component_feature_entity(c, ["Front Plane", "前视基准面"]) for c in comps]
+            raise RuntimeError("Cannot add subassembly component")
+        entities = [get_component_feature_entity(c, ["Front Plane", '\u524d\u89c6\u57fa\u51c6\u9762']) for c in comps]
         select_entities_for_mate(sub, *entities)
         if not add_mate5_checked(sub, 0, name="probe_coincident"):
-            raise RuntimeError("创建配合失败")
+            raise RuntimeError("Mate creation failed")
         sub.ForceRebuild3(False)
         print("source mates", collect_mate_feature_summary(sub), flush=True)
         original_mate_health = mate_health(sub)
         if not original_mate_health or any(item["health_status"] != "healthy" for item in original_mate_health):
-            raise AssertionError(f"源配合状态异常: {original_mate_health}")
+            raise AssertionError(f"Unexpected original mate state. {original_mate_health}")
         if not session.save(sub, str(subpath)):
-            raise RuntimeError("子装配体保存失败")
+            raise RuntimeError("Could not save subassembly")
         session.close(model=sub)
         session.open(str(subpath), read_only=True, silent=True)
         top = session.new_assembly()
         top_path = src / f"{root.name}_top.sldasm"
         if not session.save(top, str(top_path)):
-            raise RuntimeError("初始顶层装配体保存失败")
+            raise RuntimeError("Initial assembly save failed")
         if not add_component(top, str(subpath), sw=session.sw):
-            raise RuntimeError("顶层插入子装配体失败")
+            raise RuntimeError("Could not insert subassembly")
         if not session.save(top, str(top_path)):
-            raise RuntimeError("顶层装配体保存失败")
+            raise RuntimeError("Could not save assembly")
         print("top dependencies", get_com_member(top, "GetDependencies2", False, True, False), flush=True)
         session.close(model=top)
         hashes = {path: _sha256(path) for path in [*paths, subpath, top_path]}
@@ -78,15 +78,15 @@ def main():
             shutil.copyfile(old, new)
         for old in paths:
             if not session.sw.ReplaceReferencedDocument(str(copies[subpath]), str(old), str(copies[old])):
-                raise RuntimeError("子装配体引用替换失败")
+                raise RuntimeError("Could not replace subassembly reference")
         if not session.sw.ReplaceReferencedDocument(str(copies[top_path]), str(subpath), str(copies[subpath])):
-            raise RuntimeError("顶层装配体引用替换失败")
+            raise RuntimeError("Could not replace assembly reference")
         reopened = session.open(str(copies[top_path]), read_only=True, silent=True)
         components = get_com_member(reopened, "GetComponents", False) or []
         actual = {str(get_com_member(c, "GetPathName") or "").casefold() for c in components}
         expected = {str(copies[p]).casefold() for p in [subpath, *paths]}
         if actual != expected:
-            raise AssertionError(f"嵌套引用不一致: {actual} != {expected}")
+            raise AssertionError(f"Nested reference differs. {actual} != {expected}")
         sub_component = next(c for c in components if str(get_com_member(c, "GetPathName") or "").casefold() == str(copies[subpath]).casefold())
         copied_sub = get_com_member(sub_component, "GetModelDoc2")
         mates = collect_mate_feature_summary(copied_sub)
@@ -94,11 +94,11 @@ def main():
         copied_health = mate_health(copied_sub)
         print("mate health", original_mate_health, copied_health, flush=True)
         if copied_health != original_mate_health:
-            raise AssertionError("改名后配合健康状态不一致")
+            raise AssertionError("Mate health changed after rename")
         if not any(row["type"] == "MateCoincident" for row in mates):
-            raise AssertionError("重开后未找到重合配合")
+            raise AssertionError("Missing coincident mate on reopen")
         if any(_sha256(path) != digest for path, digest in hashes.items()):
-            raise AssertionError("源文件发生变化")
+            raise AssertionError("source file")
         print("probe directory", root, flush=True)
 
 

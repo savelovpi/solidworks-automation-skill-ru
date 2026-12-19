@@ -1,4 +1,4 @@
-"""@brief solidworks-fillet-chamfer-cnc 子技能的离线工程逻辑回归测试。"""
+"""Offline regression tests for CNC fillets and chamfers."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import hold_line_bridge as hold_bridge  # noqa: E402
 
 
 def test_default_parameters_pass_and_keep_dowels_clear_of_center_slot() -> None:
-    """@brief 默认定位孔不得再与中心长圆槽相交。"""
+    """Default dowel holes must clear the center slot."""
     params, report = strategy.build_parameters()
 
     assert report["errors"] == []
@@ -32,29 +32,29 @@ def test_default_parameters_pass_and_keep_dowels_clear_of_center_slot() -> None:
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
-        ({"dowel_hole_x": 32.0, "dowel_hole_y": 0.0}, "中心槽"),
+        ({"dowel_hole_x": 32.0, "dowel_hole_y": 0.0}, "center slot"),
         ({"counterbore_diameter": 6.0}, "counterbore_diameter"),
         ({"counterbore_depth": 16.0}, "minimum_bottom_wall"),
-        ({"pocket_center_x": 55.0}, "减重口袋"),
+        ({"pocket_center_x": 55.0}, "lightening pocket"),
         ({"chamfer_angle_deg": 90.0}, "chamfer_angle_deg"),
-        ({"base_corner_radius": float("nan")}, "有限数值"),
+        ({"base_corner_radius": float("nan")}, "finite number"),
     ],
 )
 def test_invalid_engineering_parameters_block_before_com(overrides, message) -> None:
-    """@brief 孔槽碰撞和不可制造尺寸必须在 COM 调用前阻断。"""
+    """Reject collisions and infeasible dimensions before any COM call."""
     with pytest.raises(ValueError, match=message):
         strategy.build_parameters(overrides)
 
 
 def test_rectangle_pocket_is_allowed_but_requires_dfm_warning() -> None:
-    """@brief 尖角矩形口袋不能被误报为 CNC 友好结构。"""
+    """Warn about sharp internal corners in rectangular pockets."""
     _params, report = strategy.build_parameters({"pocket_shape": "rectangle"})
 
-    assert any("尖锐内角" in warning for warning in report["warnings"])
+    assert any("sharp internal corners" in warning for warning in report["warnings"])
 
 
 def test_operation_plan_has_exact_edge_counts_and_bounded_fallbacks() -> None:
-    """@brief 操作计划必须声明边数，并限制降级次数和下限。"""
+    """Declare edge counts and bound the number and size of alternatives."""
     params, _report = strategy.build_parameters()
     progressive = strategy.build_operation_plan(params, "progressive")
     strict = strategy.build_operation_plan(params, "strict")
@@ -68,7 +68,7 @@ def test_operation_plan_has_exact_edge_counts_and_bounded_fallbacks() -> None:
 
 
 def test_zero_treatment_disables_operation_and_updates_expected_topology() -> None:
-    """@brief 禁用立角圆角后，顶边闭环应从八边恢复为四边。"""
+    """Disabling corner fillets restores a four-edge top loop."""
     params, _report = strategy.build_parameters(
         {"base_corner_radius": 0.0, "boss_corner_radius": 0.0}
     )
@@ -82,11 +82,11 @@ def test_zero_treatment_disables_operation_and_updates_expected_topology() -> No
 
 
 def test_set_parser_rejects_unknown_or_malformed_values() -> None:
-    """@brief 通用参数覆盖不能静默接受拼写错误。"""
+    """Reject misspelled or malformed overrides."""
     assert strategy.parse_set_values(["base_corner_radius=6"]) == {
         "base_corner_radius": 6.0
     }
-    with pytest.raises(ValueError, match="未知参数"):
+    with pytest.raises(ValueError, match="Unknown parameter"):
         strategy.parse_set_values(["base_corner_raduis=6"])
     with pytest.raises(ValueError, match="name=value"):
         strategy.parse_set_values(["base_corner_radius"])
@@ -94,13 +94,13 @@ def test_set_parser_rejects_unknown_or_malformed_values() -> None:
 
 @pytest.mark.parametrize("basename", ["../escape", "folder/name", "bad:name", ".."])
 def test_basename_cannot_escape_output_directory(basename) -> None:
-    """@brief 输出基名不能携带路径或 Windows 非法字符。"""
+    """Reject paths and invalid Windows characters in output names."""
     with pytest.raises(ValueError):
         strategy.validate_basename(basename)
 
 
 def test_json_parameter_file_supports_wrapped_payload(tmp_path: Path) -> None:
-    """@brief VibeCAD/桌面端可复用 parameters 包装格式。"""
+    """@brief Accept files with parameters nested inside a wrapper."""
     path = tmp_path / "params.json"
     path.write_text(
         json.dumps({"schema_version": 2, "parameters": {"top_chamfer": 1.25}}),
@@ -111,7 +111,7 @@ def test_json_parameter_file_supports_wrapped_payload(tmp_path: Path) -> None:
 
 
 def test_dry_run_cli_writes_plan_without_solidworks(tmp_path: Path) -> None:
-    """@brief --dry-run 必须在无 COM 建模副作用时生成完整计划。"""
+    """A dry run must produce a plan without modeling in SOLIDWORKS."""
     script = SCRIPT_DIR / "create_cnc_mount_template.py"
     completed = subprocess.run(
         [
@@ -139,7 +139,7 @@ def test_dry_run_cli_writes_plan_without_solidworks(tmp_path: Path) -> None:
 
 
 def test_exact_edge_selection_refuses_ambiguous_topology(monkeypatch) -> None:
-    """@brief 匹配数量异常时不得继续创建圆角或倒角。"""
+    """Stop if the matching edge count differs from the plan."""
     spec = importlib.util.spec_from_file_location(
         "cnc_mount_template_for_test",
         SCRIPT_DIR / "create_cnc_mount_template.py",
@@ -149,7 +149,7 @@ def test_exact_edge_selection_refuses_ambiguous_topology(monkeypatch) -> None:
     spec.loader.exec_module(module)
 
     class FakeModel:
-        """@brief 提供精确选边函数所需的最小模型接口。"""
+        """Minimal model for exact edge selection."""
 
         def ClearSelection2(self, _clear_all):
             return True
@@ -163,7 +163,7 @@ def test_exact_edge_selection_refuses_ambiguous_topology(monkeypatch) -> None:
 
 
 def test_reference_planes_are_hidden_before_review(monkeypatch) -> None:
-    """@brief 构造平面可见时必须切换显示状态，避免污染交付预览。"""
+    """Hide visible construction planes before rendering previews."""
     spec = importlib.util.spec_from_file_location(
         "cnc_mount_template_hide_planes_test",
         SCRIPT_DIR / "create_cnc_mount_template.py",
@@ -174,7 +174,7 @@ def test_reference_planes_are_hidden_before_review(monkeypatch) -> None:
     calls = []
 
     class FakeModel:
-        """@brief 提供隐藏参考平面所需的最小模型接口。"""
+        """Minimal model for hiding reference planes."""
 
         def ClearSelection2(self, clear_all):
             calls.append(("clear", clear_all))
@@ -191,7 +191,7 @@ def test_reference_planes_are_hidden_before_review(monkeypatch) -> None:
 
 
 def test_progressive_treatment_records_actual_degraded_size(monkeypatch) -> None:
-    """@brief 求解返回 None 时可按计划降级，但必须记录实际尺寸。"""
+    """Record actual size when a failed attempt permits a smaller value."""
     spec = importlib.util.spec_from_file_location(
         "cnc_mount_template_fallback_test",
         SCRIPT_DIR / "create_cnc_mount_template.py",
@@ -201,12 +201,12 @@ def test_progressive_treatment_records_actual_degraded_size(monkeypatch) -> None
     spec.loader.exec_module(module)
 
     class FakeFeature:
-        """@brief 模拟第二次尝试创建成功的特征。"""
+        """A feature created on the second attempt."""
 
         Name = ""
 
     class FakeFeatureManager:
-        """@brief 第一次返回 None，第二次返回特征。"""
+        """Return None first and a feature next."""
 
         def __init__(self):
             self.calls = 0
@@ -217,7 +217,7 @@ def test_progressive_treatment_records_actual_degraded_size(monkeypatch) -> None
             return None if self.calls == 1 else self.feature
 
     class FakeModel:
-        """@brief 提供圆角降级所需的最小模型接口。"""
+        """Minimal model for the retry sequence."""
 
         def __init__(self):
             self.FeatureManager = FakeFeatureManager()
@@ -252,7 +252,7 @@ def test_progressive_treatment_records_actual_degraded_size(monkeypatch) -> None
 
 
 def test_nonpersistent_feature_aborts_without_trying_smaller_size(monkeypatch) -> None:
-    """@brief 返回非空但未持久化时不得继续叠加另一档圆角。"""
+    """Stop if the returned fillet disappears after rebuilding."""
     spec = importlib.util.spec_from_file_location(
         "cnc_mount_template_persistence_test",
         SCRIPT_DIR / "create_cnc_mount_template.py",
@@ -262,12 +262,12 @@ def test_nonpersistent_feature_aborts_without_trying_smaller_size(monkeypatch) -
     spec.loader.exec_module(module)
 
     class FakeFeature:
-        """@brief 模拟可命名但无法从树中回读的特征。"""
+        """A feature that accepts a name but disappears from the tree."""
 
         Name = ""
 
     class FakeFeatureManager:
-        """@brief 记录 API 调用次数。"""
+        """Count feature API calls."""
 
         def __init__(self):
             self.calls = 0
@@ -277,7 +277,7 @@ def test_nonpersistent_feature_aborts_without_trying_smaller_size(monkeypatch) -
             return FakeFeature()
 
     class FakeModel:
-        """@brief 模拟重建后特征消失。"""
+        """Simulate a feature disappearing after rebuilding."""
 
         def __init__(self):
             self.FeatureManager = FakeFeatureManager()
@@ -301,14 +301,14 @@ def test_nonpersistent_feature_aborts_without_trying_smaller_size(monkeypatch) -
         lambda *_args: ([object()] * 4, [{"curve": "line"}] * 4),
     )
 
-    with pytest.raises(RuntimeError, match="禁止继续尝试"):
+    with pytest.raises(RuntimeError, match="stop retrying"):
         module.apply_treatment(model, operation, params)
 
     assert model.FeatureManager.calls == 1
 
 
 def test_advanced_variable_contract_validates_order_and_geometry() -> None:
-    """@brief 可变半径控制点必须有序，全部半径必须适配目标边。"""
+    """Check ordered control points and radius limits against the target edge."""
     spec = advanced.VariableFilletSpec(
         start_radius=2.0,
         end_radius=5.0,
@@ -319,12 +319,12 @@ def test_advanced_variable_contract_validates_order_and_geometry() -> None:
 
     assert report["endpoint_radii_mm"] == [2.0, 5.0]
     assert [item["location"] for item in report["control_points"]] == [0.25, 0.75]
-    with pytest.raises(ValueError, match="严格递增"):
+    with pytest.raises(ValueError, match="strictly increasing"):
         advanced.validate_variable_spec(
             advanced.VariableFilletSpec(control_points=((0.75, 3.0), (0.25, 4.0))),
             edge_length_mm=60.0,
         )
-    with pytest.raises(ValueError, match="最大圆角直径"):
+    with pytest.raises(ValueError, match="maximum fillet diameter"):
         advanced.validate_variable_spec(
             advanced.VariableFilletSpec(start_radius=31.0, end_radius=2.0),
             edge_length_mm=60.0,
@@ -332,29 +332,29 @@ def test_advanced_variable_contract_validates_order_and_geometry() -> None:
 
 
 def test_face_and_full_round_contracts_reject_invalid_envelopes() -> None:
-    """@brief 面圆角净空和全圆角三组面都必须完整。"""
+    """Check face clearance and all three full-round face sets."""
     assert advanced.validate_face_spec(
         advanced.FaceFilletSpec(radius=4.0), clearance_mm=16.0
     )["status"] == "pass"
-    with pytest.raises(ValueError, match="可用净空"):
+    with pytest.raises(ValueError, match="available clearance"):
         advanced.validate_face_spec(
             advanced.FaceFilletSpec(radius=16.0), clearance_mm=16.0
         )
-    with pytest.raises(ValueError, match="必须提供"):
+    with pytest.raises(ValueError, match="must supply"):
         advanced.validate_full_round_spec(
             advanced.FullRoundFilletSpec(), face_set_counts=(1, 0, 1)
         )
 
 
 def test_hold_line_surface_combo_and_width_width_contracts() -> None:
-    """@brief 新增高级路径必须拒绝数量、曲面类型和包络不一致。"""
+    """Reject inconsistent counts, surface types and dimensions."""
     hold = advanced.validate_hold_line_spec(
         advanced.HoldLineFilletSpec(radius=4.0, hold_line_count=1),
         clearance_mm=16.0,
         available_hold_lines=1,
     )
     assert hold["hold_line_count"] == 1
-    with pytest.raises(ValueError, match="数量"):
+    with pytest.raises(ValueError, match="count"):
         advanced.validate_hold_line_spec(
             advanced.HoldLineFilletSpec(hold_line_count=2),
             clearance_mm=16.0,
@@ -367,7 +367,7 @@ def test_hold_line_surface_combo_and_width_width_contracts() -> None:
         surface_types=("plane", "cylinder"),
     )
     assert surface["curvature_continuous"] is True
-    with pytest.raises(ValueError, match="不同曲面类型"):
+    with pytest.raises(ValueError, match="different surface types"):
         advanced.validate_surface_combination_spec(
             advanced.SurfaceCombinationSpec(),
             clearance_mm=15.0,
@@ -379,7 +379,7 @@ def test_hold_line_surface_combo_and_width_width_contracts() -> None:
         adjacent_clearances_mm=(15.0, 16.0),
     )
     assert chamfer["widths_mm"] == [2.0, 4.0]
-    with pytest.raises(ValueError, match="必须小于"):
+    with pytest.raises(ValueError, match="must be smaller than"):
         advanced.validate_width_width_chamfer_spec(
             advanced.WidthWidthChamferSpec(width1=15.0, width2=4.0),
             adjacent_clearances_mm=(15.0, 16.0),
@@ -387,7 +387,7 @@ def test_hold_line_surface_combo_and_width_width_contracts() -> None:
 
 
 def test_hold_line_multilanguage_probe_is_safe_by_default(monkeypatch) -> None:
-    """@brief 已知故障构建必须默认阻断，同时保留跨语言和显式复测证据。"""
+    """Block known failing revisions by default and preserve diagnostic evidence."""
     monkeypatch.delenv(hold_bridge.UNSAFE_HOLD_LINE_ENV, raising=False)
 
     with pytest.raises(hold_bridge.HoldLineBridgeError) as caught:
@@ -406,7 +406,7 @@ def test_hold_line_multilanguage_probe_is_safe_by_default(monkeypatch) -> None:
 
 
 def test_native_hold_line_bridge_has_one_in_process_responsibility() -> None:
-    """@brief 原生桥接只保留 UI 延迟写入，不得恢复注册表或 Add-in 实验路径。"""
+    """Keep native writes limited to the UI callback without add-in registration."""
     source = (
         SCRIPT_DIR / "native" / "NativeHoldLineAddin.cpp"
     ).read_text(encoding="utf-8")
@@ -419,31 +419,31 @@ def test_native_hold_line_bridge_has_one_in_process_responsibility() -> None:
 
 
 def test_open_source_complex_regression_contract_is_reproducible() -> None:
-    """@brief 复杂样例必须锁定 MIT 来源、四控制点和不等宽倒角读回。"""
+    """Require the pinned MIT source, four control points and two distinct distances."""
     source = (SCRIPT_DIR / "verify_open_source_bracket.py").read_text(encoding="utf-8")
 
     assert "archimedes-market/parametric-bracket-library" in source
     assert 'SOURCE_LICENSE = "MIT"' in source
     assert "SOURCE_SHA256" in source
-    assert "输入 STEP 哈希不匹配" in source
+    assert "Input STEP hash mismatch" in source
     assert "GetControlPointsCount" in source
     assert "== 4" in source
     assert "_advanced_evidence_passes(before)" in source
 
 
 def test_setback_contract_preserves_one_to_one_distance_mapping() -> None:
-    """@brief setback 距离数组必须与三条交汇边一一对应。"""
+    """Match one setback distance to each of three incident edges."""
     report = advanced.validate_setback_spec(
         advanced.SetbackFilletSpec(radius=3.0, distances=(4.0, 5.0, 6.0)),
         incident_edge_lengths_mm=(60.0, 40.0, 18.0),
     )
 
     assert report["distances_mm"] == [4.0, 5.0, 6.0]
-    with pytest.raises(ValueError, match="恰好三条"):
+    with pytest.raises(ValueError, match="exactly three"):
         advanced.validate_setback_spec(
             advanced.SetbackFilletSpec(), incident_edge_lengths_mm=(60.0, 40.0)
         )
-    with pytest.raises(ValueError, match="小于对应边长"):
+    with pytest.raises(ValueError, match="less than the corresponding edge length"):
         advanced.validate_setback_spec(
             advanced.SetbackFilletSpec(distances=(61.0, 5.0, 6.0)),
             incident_edge_lengths_mm=(60.0, 40.0, 18.0),
@@ -451,13 +451,13 @@ def test_setback_contract_preserves_one_to_one_distance_mapping() -> None:
 
 
 def test_advanced_capability_report_never_equates_interface_with_verification() -> None:
-    """@brief 类型库成员齐全只标记 interface_ready，不能冒充真机 verified。"""
+    """A complete interface list cannot establish native verification."""
     interfaces = {
         interface: set(members)
         for requirements in advanced.REQUIRED_INTERFACES.values()
         for interface, members in requirements.items()
     }
-    # 合并同一接口在不同能力中的要求。
+    # Merge requirements shared across capabilities.
     for requirements in advanced.REQUIRED_INTERFACES.values():
         for interface, members in requirements.items():
             interfaces.setdefault(interface, set()).update(members)
@@ -468,7 +468,7 @@ def test_advanced_capability_report_never_equates_interface_with_verification() 
         item["status"] == "interface_ready"
         for item in report["capabilities"].values()
     )
-    assert "真机" in report["note"]
+    assert "native SOLIDWORKS" in report["note"]
     interfaces["ISimpleFilletFeatureData2"].remove("SetFaces")
     blocked = advanced.build_capability_report(interfaces, source="mock.tlb")
     assert blocked["capabilities"]["face"]["status"] == "blocked"
@@ -476,7 +476,7 @@ def test_advanced_capability_report_never_equates_interface_with_verification() 
 
 
 def test_setback_distance_array_is_explicit_double_safearray() -> None:
-    """@brief setback 不能回退为会被 SolidWorks 静默拒绝的普通 tuple。"""
+    """Require an explicit double SAFEARRAY for setback distances."""
     spec = importlib.util.spec_from_file_location(
         "advanced_fillet_verifier_for_array_test",
         SCRIPT_DIR / "verify_advanced_fillets.py",

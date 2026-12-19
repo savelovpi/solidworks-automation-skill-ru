@@ -1,4 +1,4 @@
-"""Issue #96：材料位于草图基准面两侧时的通孔切除方向真机验收。"""
+"""Hole direction regression."""
 import argparse
 import json
 import math
@@ -18,14 +18,14 @@ REMOVED_MM3 = math.pi * 3 ** 2 * 20
 
 
 def volume(model):
-    """回读单实体体积，单位立方毫米。"""
+    """Volume."""
     bodies = list(get(model, "GetBodies2", 0, False) or [])
     assert len(bodies) == 1
     return float(get(bodies[0], "GetMassProperties", 1.)[3]) * 1e9
 
 
 def make_plate(session, positive_side):
-    """创建 80×60×20 mm 板；positive_side 控制材料位于前视基准面 +Z 或 -Z 侧。"""
+    """Make plate."""
     model = session.new_part()
     with sketch(model) as ref:
         assert sketch_rectangle(model, 0, 0, .080, .060) is not None
@@ -35,31 +35,31 @@ def make_plate(session, positive_side):
 
 
 def expect_hole(model, output_path, reverse_direction):
-    """执行一次孔创建并核对体积变化；成功或失败都必须与预期一致。"""
+    """Expect hole."""
     before = volume(model)
     try:
         evidence = create_through_hole(
             model, (0.0, 0.0), .006, name="H_Direction", reverse_direction=reverse_direction
         )
     except HoleFeatureCreationError as error:
-        assert math.isclose(volume(model), before, abs_tol=1e-4), "失败后体积不应变化"
+        assert math.isclose(volume(model), before, abs_tol=1e-4), "Volume changed after failure"
         return {"outcome": "failed", "diagnostics": error.diagnostics, "path": str(output_path)}
     removed = before - volume(model)
-    assert math.isclose(removed, REMOVED_MM3, abs_tol=1e-4), f"减料量异常: {removed}"
+    assert math.isclose(removed, REMOVED_MM3, abs_tol=1e-4), f"Unexpected removed volume {removed}"
     assert evidence["reverse_direction"] is reverse_direction
     return {"outcome": "created", "removed_mm3": removed, "evidence": evidence, "path": str(output_path)}
 
 
 def run(version, output):
-    """四组对照：正/负材料侧 × 默认/反向方向，保存零件和 JSON 报告。"""
+    """Run."""
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     before = solidworks_processes()
-    assert before is not None and len(before) <= 1, "验收需要至多一个 SolidWorks 实例"
+    assert before is not None and len(before) <= 1, "At most one SOLIDWORKS instance is allowed"
     report = {"status": "failed", "cases": []}
     try:
         with SolidWorksSession(version=version, wait_seconds=60) as session:
-            assert get(session.sw, "GetDocumentCount") == 0, "需空白会话"
+            assert get(session.sw, "GetDocumentCount") == 0, "Requires an empty session"
             report["environment"] = get_sw_version(session.sw)
             expectations = [
                 (True, False, "created", "positive-default"),
@@ -71,7 +71,7 @@ def run(version, output):
                 model = make_plate(session, positive_side)
                 path = output / f"{label}.SLDPRT"
                 row = expect_hole(model, path, reverse_direction)
-                assert row["outcome"] == outcome, f"{label} 结果应为 {outcome}，实际 {row['outcome']}"
+                assert row["outcome"] == outcome, f"{label}Expected {outcome}, actual {row['outcome']}"
                 assert session.save(model, str(path))
                 row.update({"case": label, "positive_side": positive_side,
                             "reverse_direction": reverse_direction})

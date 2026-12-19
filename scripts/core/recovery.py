@@ -1,16 +1,4 @@
-"""@brief Recovery Decision Layer —— 失败后下一步该做什么的**纯确定性决策**。
-
-本模块只回答一个问题：发生这种失败后，下一步应该采取什么动作。它**不执行**任何
-动作：不自动 retry、不重跑 Tool、不切换 Backend、不重规划、不改模型、不调 Reviewer、
-不联网。真正的动作执行留给 Phase 5 的 Worker / Existing Handler。
-
-职责：
-- ``classify_error`` 把散落的失败语义统一为 10 类 ``ErrorKind``；
-- ``decide`` 把 ErrorKind + 上下文映射为 ``RecoveryDecision``（复用 Phase 2 模型）。
-
-安全默认：**不确定 → BLOCK / FAIL / REPLAN，绝不默认 retry**。
-未知错误保守归为 ``FATAL``；绝不把未知异常当 transient。
-"""
+"""Classify failures and recommend bounded recovery actions without executing them."""
 from __future__ import annotations
 
 from enum import Enum
@@ -21,12 +9,12 @@ from .state import RecoveryDecision, VerificationStatus
 from .trace import emit
 from .verification import check_status, normalize_status
 
-#: retry 预算的保守默认值（不允许 3/5/无限）。
+# Use a conservative retry limit.
 DEFAULT_MAX_RETRIES = 2
 
 
 class ErrorKind(str, Enum):
-    """@brief 执行层错误类别（不是具体 CAD 错误码全集）。"""
+    """Categorize execution errors for recovery decisions."""
 
     TRANSIENT = "transient"
     INVALID_ARGUMENT = "invalid_argument"
@@ -40,8 +28,8 @@ class ErrorKind(str, Enum):
     FATAL = "fatal"
 
 
-# 已确认的历史 error_code → ErrorKind（全部来自仓库现有 Reviewer / Router / Worker
-# 的真实字段）。key 统一小写；未收录的 error_code 不在此猜测，继续走更低优先级层。
+# Map known error codes from execution and review records.
+# Keys are lowercase. Leave unknown codes unclassified.
 _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     "sw_file_not_found": ErrorKind.INVALID_ARGUMENT,
     "sw_file_requires_repair": ErrorKind.USER_ACTION_REQUIRED,
@@ -60,7 +48,6 @@ _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     # TRANSIENT
     "occt_timeout": ErrorKind.TRANSIENT,
     "drawing_pdf_text_parse_failed": ErrorKind.TRANSIENT,
-    "autocad_com_unstable": ErrorKind.TRANSIENT,
     # INVALID_ARGUMENT
     "invalid_neutral_document": ErrorKind.INVALID_ARGUMENT,
     "dfm_unknown_process": ErrorKind.INVALID_ARGUMENT,
@@ -76,7 +63,6 @@ _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     # ENVIRONMENT_MISSING
     "fea_solver_missing": ErrorKind.ENVIRONMENT_MISSING,
     "dotnet_sdk_missing": ErrorKind.ENVIRONMENT_MISSING,
-    "autocad_not_found": ErrorKind.ENVIRONMENT_MISSING,
     "winget_missing": ErrorKind.ENVIRONMENT_MISSING,
     "windows_required": ErrorKind.ENVIRONMENT_MISSING,
     "advanced_geometry_runtime_missing": ErrorKind.ENVIRONMENT_MISSING,
@@ -85,14 +71,11 @@ _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     "missing_runtime_requirement": ErrorKind.ENVIRONMENT_MISSING,
     "occt_dependency_or_capability_missing": ErrorKind.ENVIRONMENT_MISSING,
     "dfm_brep_evidence_required": ErrorKind.ENVIRONMENT_MISSING,
-    "autocad_core_console_prerequisite_missing": ErrorKind.ENVIRONMENT_MISSING,
     # TOOL_UNAVAILABLE
     "sketch_autodimension_call_failed": ErrorKind.TOOL_UNAVAILABLE,
-    "autocad_script_command_failed": ErrorKind.TOOL_UNAVAILABLE,
     # BACKEND_UNAVAILABLE
     "no_compatible_backend_available": ErrorKind.BACKEND_UNAVAILABLE,
     "no_language_substitution": ErrorKind.BACKEND_UNAVAILABLE,
-    "autocad_dotnet_runtime_not_verified": ErrorKind.BACKEND_UNAVAILABLE,
     "advanced_geometry_backend_unverified": ErrorKind.BACKEND_UNAVAILABLE,
     "occt_result_missing": ErrorKind.BACKEND_UNAVAILABLE,
     # VERIFICATION_FAILED
@@ -102,7 +85,6 @@ _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     "drawing_structure_evidence_missing": ErrorKind.VERIFICATION_FAILED,
     "drawing_semantic_evidence_incomplete": ErrorKind.VERIFICATION_FAILED,
     "drawing_review_findings": ErrorKind.VERIFICATION_FAILED,
-    "autocad_dotnet_evidence_invalid": ErrorKind.VERIFICATION_FAILED,
     # USER_ACTION_REQUIRED
     "solidworks_busy_timeout": ErrorKind.USER_ACTION_REQUIRED,
     "known_host_revision_blocker": ErrorKind.USER_ACTION_REQUIRED,
@@ -114,12 +96,11 @@ _ERROR_CODE_KIND: dict[str, ErrorKind] = {
     "drawing_spec_capability_unsupported": ErrorKind.CAPABILITY_GAP,
     # FATAL
     "occt_geometry_failed": ErrorKind.FATAL,
-    "autocad_dotnet_build_failed": ErrorKind.FATAL,
     "drawing_sheet_setup_failed": ErrorKind.FATAL,
     "drawing_view_create_failed": ErrorKind.FATAL,
 }
 
-# 明确异常类型 → ErrorKind（按类型名匹配，再按 isinstance 兜底）。
+# Explicit exception type -> ErrorKind; match type name before isinstance fallback.
 _EXCEPTION_KIND: dict[str, ErrorKind] = {
     "TimeoutError": ErrorKind.TRANSIENT,
     "SolidWorksNotInstalledError": ErrorKind.ENVIRONMENT_MISSING,
@@ -132,45 +113,45 @@ _EXCEPTION_KIND: dict[str, ErrorKind] = {
     "ImportError": ErrorKind.ENVIRONMENT_MISSING,
 }
 
-# 通用 message 关键词（最低优先级，仅针对仓库真实存在的措辞）。
+# General message keywords, lowest priority and restricted to actual repository wording.
 _MESSAGE_HINTS: tuple[tuple[str, ErrorKind], ...] = (
     ("timeout", ErrorKind.TRANSIENT),
-    ("超时", ErrorKind.TRANSIENT),
+    ("\u8d85\u65f6", ErrorKind.TRANSIENT),
     ("unstable", ErrorKind.TRANSIENT),
-    ("不稳定", ErrorKind.TRANSIENT),
+    ("\u4e0d\u7a33\u5b9a", ErrorKind.TRANSIENT),
     ("not installed", ErrorKind.ENVIRONMENT_MISSING),
-    ("未检测到", ErrorKind.ENVIRONMENT_MISSING),
+    ("\u672a\u68c0\u6d4b\u5230", ErrorKind.ENVIRONMENT_MISSING),
     ("not found", ErrorKind.ENVIRONMENT_MISSING),
     ("license", ErrorKind.USER_ACTION_REQUIRED),
-    ("许可证", ErrorKind.USER_ACTION_REQUIRED),
+    ("\u8bb8\u53ef\u8bc1", ErrorKind.USER_ACTION_REQUIRED),
     ("approval", ErrorKind.POLICY_BLOCKED),
-    ("审批", ErrorKind.POLICY_BLOCKED),
+    ("\u5ba1\u6279", ErrorKind.POLICY_BLOCKED),
     ("not allowed", ErrorKind.POLICY_BLOCKED),
     ("unsupported", ErrorKind.CAPABILITY_GAP),
     ("not implemented", ErrorKind.CAPABILITY_GAP),
-    ("不支持", ErrorKind.CAPABILITY_GAP),
+    ("\u4e0d\u652f\u6301", ErrorKind.CAPABILITY_GAP),
 )
 
-# BLOCKED 细分关键词（不含 transient，避免把 blocked 误判成 transient）。
+# BLOCKED subcategories exclude transient to avoid misclassification.
 _BLOCKED_HINTS: tuple[tuple[str, ErrorKind], ...] = (
     ("license", ErrorKind.USER_ACTION_REQUIRED),
-    ("许可证", ErrorKind.USER_ACTION_REQUIRED),
+    ("\u8bb8\u53ef\u8bc1", ErrorKind.USER_ACTION_REQUIRED),
     ("approval", ErrorKind.POLICY_BLOCKED),
-    ("审批", ErrorKind.POLICY_BLOCKED),
+    ("\u5ba1\u6279", ErrorKind.POLICY_BLOCKED),
     ("not allowed", ErrorKind.POLICY_BLOCKED),
     ("not installed", ErrorKind.ENVIRONMENT_MISSING),
-    ("未检测到", ErrorKind.ENVIRONMENT_MISSING),
+    ("\u672a\u68c0\u6d4b\u5230", ErrorKind.ENVIRONMENT_MISSING),
     ("missing", ErrorKind.ENVIRONMENT_MISSING),
-    ("缺少", ErrorKind.ENVIRONMENT_MISSING),
+    ("\u7f3a\u5c11", ErrorKind.ENVIRONMENT_MISSING),
     ("unsupported", ErrorKind.CAPABILITY_GAP),
     ("not implemented", ErrorKind.CAPABILITY_GAP),
-    ("不支持", ErrorKind.CAPABILITY_GAP),
+    ("\u4e0d\u652f\u6301", ErrorKind.CAPABILITY_GAP),
     ("unavailable", ErrorKind.BACKEND_UNAVAILABLE),
 )
 
 
 def _coerce_kind(value: Any) -> ErrorKind | None:
-    """@brief 把字符串/枚举归一化为 ErrorKind；未知返回 None（不盲目信任）。"""
+    """@brief Normalize a string/enum to ErrorKind; unknown values return None rather than being trusted."""
     if isinstance(value, ErrorKind):
         return value
     if value is None:
@@ -183,7 +164,7 @@ def _coerce_kind(value: Any) -> ErrorKind | None:
 
 
 def _hint_kind(text: str, hints: tuple[tuple[str, ErrorKind], ...]) -> ErrorKind | None:
-    """@brief 按关键词表返回首个命中的 ErrorKind，未命中返回 None。"""
+    """@brief Return the first keyword-table match or None."""
     lowered = text.lower()
     for keyword, kind in hints:
         if keyword in lowered:
@@ -192,7 +173,7 @@ def _hint_kind(text: str, hints: tuple[tuple[str, ErrorKind], ...]) -> ErrorKind
 
 
 def _classify_exception(exception: BaseException) -> ErrorKind:
-    """@brief 异常类型 → ErrorKind（名称优先，再 isinstance 兜底）。"""
+    """@brief Map exception types to ErrorKind, preferring names before isinstance fallback."""
     name = type(exception).__name__
     if name in _EXCEPTION_KIND:
         return _EXCEPTION_KIND[name]
@@ -206,7 +187,7 @@ def _classify_exception(exception: BaseException) -> ErrorKind:
 
 
 def _verification_fail_present(verification_result: Mapping[str, Any]) -> bool:
-    """@brief 检查是否存在 required/critical FAIL，防止被 aggregate BLOCKED 掩盖。"""
+    """@brief Check required/critical FAIL so aggregate BLOCKED cannot conceal it."""
     for check in verification_result.get("checks") or []:
         if isinstance(check, Mapping) and check_status(check) == VerificationStatus.FAIL:
             return True
@@ -214,7 +195,7 @@ def _verification_fail_present(verification_result: Mapping[str, Any]) -> bool:
 
 
 def _classify_blocked(result: Mapping[str, Any]) -> ErrorKind:
-    """@brief 细分 BLOCKED 的具体原因，默认 USER_ACTION_REQUIRED。"""
+    """@brief Classify a BLOCKED reason, defaulting to USER_ACTION_REQUIRED."""
     text = " ".join(
         filter(
             None,
@@ -229,20 +210,20 @@ def _classify_blocked(result: Mapping[str, Any]) -> ErrorKind:
 
 
 def _classify_verification(verification_result: Mapping[str, Any]) -> ErrorKind | None:
-    """@brief VerificationResult → ErrorKind；PASS/WARN 返回 None（不触发恢复）。"""
+    """@brief Map VerificationResult to ErrorKind; PASS/WARN return None without recovery."""
     status = normalize_status(verification_result.get("status"))
     if status in (VerificationStatus.PASS, VerificationStatus.WARN):
         return None
     if status == VerificationStatus.FAIL:
         return ErrorKind.VERIFICATION_FAILED
-    # BLOCKED：required FAIL 不被 BLOCKED 掩盖；否则按 reason 细分。
+    # Required FAIL overrides BLOCKED; otherwise classify the reason.
     if _verification_fail_present(verification_result):
         return ErrorKind.VERIFICATION_FAILED
     return _classify_blocked(verification_result)
 
 
 def _classify_capability(capability_result: Mapping[str, Any]) -> ErrorKind | None:
-    """@brief Capability Facade / Router 结果 → ErrorKind。"""
+    """@brief Map Capability Facade/Router results to ErrorKind."""
     status = str(capability_result.get("status") or "").strip().lower()
     if status == "capability_gap":
         return ErrorKind.CAPABILITY_GAP
@@ -257,7 +238,7 @@ def _classify_capability(capability_result: Mapping[str, Any]) -> ErrorKind | No
 
 
 def _classify_execution(execution_result: Mapping[str, Any]) -> ErrorKind | None:
-    """@brief ExecutionResult → ErrorKind；工具层成功返回 None（验证层负责）。"""
+    """@brief Map ExecutionResult to ErrorKind; tool success returns None for verification to assess."""
     if execution_result.get("success") is True:
         return None
     code = str(execution_result.get("error_code") or "").strip().lower()
@@ -280,11 +261,11 @@ def classify_error(
     policy_result: Mapping[str, Any] | None = None,
     message: str | None = None,
 ) -> ErrorKind | None:
-    """@brief 把失败事实统一分类为 ErrorKind；无失败（如 Verification PASS）返回 None。
+    """@brief Classify failure facts as ErrorKind; nonfailures such as PASS return None.
 
-    优先级（确定性）：显式 error_kind → 结构化 error_code → 既有 Result 状态
-    （policy > capability > verification > execution）→ 异常类型 → message 关键词 →
-    未知归 FATAL。
+    Deterministic precedence: explicit error_kind -> structured error_code ->
+    result state (policy > capability > verification > execution) -> exception
+    type -> message keywords -> FATAL for unknown failures.
     """
     if error_kind is not None:
         kind = _coerce_kind(error_kind)
@@ -306,7 +287,7 @@ def classify_error(
             return kind
 
     if verification_result is not None:
-        # PASS/WARN 是确定性「无需恢复」，直接返回 None；FAIL/BLOCKED 返回具体 kind。
+        # PASS/WARN deterministically require no recovery; FAIL/BLOCKED return their kind.
         return _classify_verification(verification_result)
 
     if execution_result is not None:
@@ -335,7 +316,7 @@ def _resolve_fallback(
     explicit_fallback: str | None,
     capability_facade: Any,
 ) -> str | None:
-    """@brief 通过 Capability Facade 查询可回退 backend（只推荐，不执行）。"""
+    """@brief Query fallback backends through the facade; recommend without executing."""
     if explicit_fallback:
         return str(explicit_fallback)
     if not operation_id or capability_facade is None:
@@ -354,7 +335,7 @@ def _resolve_fallback(
 
 
 def _trace_decision(decision: RecoveryDecision, trace_dir: Any, run_id: str | None, step_id: str | None) -> None:
-    """@brief 写 recovery 事件；观测失败绝不能影响决策结果。"""
+    """@brief Write recovery events without letting observation failures change decisions."""
     if trace_dir is None:
         return
     if decision.decision == "retry":
@@ -399,10 +380,10 @@ def decide(
     run_id: str | None = None,
     step_id: str | None = None,
 ) -> RecoveryDecision | None:
-    """@brief 决定失败后的下一步动作；PASS/WARN 或无需恢复时返回 None。
+    """@brief Choose the next failure action; return None for PASS/WARN or no recovery.
 
-    :param capability_facade: 可注入的 Capability Facade（含 get_backend_candidates /
-        get_capability）。缺省使用 core.capability 真源；测试注入 Fake。
+    :param capability_facade: Injectable facade with get_backend_candidates and
+        get_capability. Defaults to core.capability; tests may inject a fake.
     """
     kind = classify_error(
         error_kind=error_kind,
@@ -427,11 +408,11 @@ def decide(
 
     if kind == ErrorKind.TRANSIENT:
         if count < budget:
-            action, reason = "retry", "瞬时错误，允许有限重试"
+            action, reason = "retry", "A transient error permits a limited retry."
         else:
-            action, reason = "fail", f"瞬时错误重试已达上限（max_retries={budget}）"
+            action, reason = "fail", f"Transient retry limit reached (max_retries={budget})."
     elif kind == ErrorKind.INVALID_ARGUMENT:
-        action, reason = "replan_required", "参数无效，需上层 Agent 修正参数后重试"
+        action, reason = "replan_required", "Invalid arguments. The calling agent must correct them before retrying."
     elif kind == ErrorKind.BACKEND_UNAVAILABLE:
         fallback = _resolve_fallback(
             operation_id=operation_id,
@@ -440,15 +421,15 @@ def decide(
             capability_facade=facade,
         )
         if fallback:
-            action, reason = "fallback_backend", f"主后端不可用，回退到 {fallback}"
+            action, reason = "fallback_backend", f"Primary backend unavailable. Proposed fallback: {fallback}"
         else:
-            action, reason = "block", "无可用后端且无合法 fallback"
+            action, reason = "block", "No available backend or permitted fallback."
     elif kind == ErrorKind.TOOL_UNAVAILABLE:
-        # Capability 仍存在 → 交还上层 Agent 组合/换入口；Capability 本身缺失 → CAPABILITY_GAP。
+        # Distinguish an unavailable tool from an unimplemented capability.
         if capability_id is not None and facade is not None:
             try:
                 if facade.get_capability(capability_id) is None:
-                    reason = "能力缺口（capability_gap），交还上层 Agent 查证（agent_resolution_required）"
+                    reason = "Capability unavailable. Return to the calling agent for verification (agent_resolution_required)."
                     decision = RecoveryDecision(
                         decision="replan_required",
                         reason=reason,
@@ -460,7 +441,7 @@ def decide(
                     return decision
             except Exception:
                 pass
-        action, reason = "replan_required", "Tool 不可用，交还上层 Agent 组合或换入口"
+        action, reason = "replan_required", "The tool is unavailable. Return control to the calling agent to assess authorized options."
     elif kind == ErrorKind.ENVIRONMENT_MISSING:
         fallback = _resolve_fallback(
             operation_id=operation_id,
@@ -469,19 +450,19 @@ def decide(
             capability_facade=facade,
         )
         if fallback:
-            action, reason = "fallback_backend", f"环境缺失，回退到 {fallback}"
+            action, reason = "fallback_backend", f"Required environment unavailable. Proposed fallback: {fallback}"
         else:
-            action, reason = "block", "环境缺失且无合法 fallback"
+            action, reason = "block", "Required environment unavailable and no fallback permitted."
     elif kind == ErrorKind.VERIFICATION_FAILED:
-        action, reason = "replan_required", "执行成功但验证失败，需修复后重做（不允许报告成功）"
+        action, reason = "replan_required", "Execution succeeded but verification failed. Repair and repeat verification before reporting success."
     elif kind == ErrorKind.USER_ACTION_REQUIRED:
-        action, reason = "user_action_required", "需要用户操作解除阻塞"
+        action, reason = "user_action_required", "User action is required to continue."
     elif kind == ErrorKind.POLICY_BLOCKED:
-        action, reason = "block", "Policy Gate 阻止，禁止 Recovery 绕过"
+        action, reason = "block", "Blocked by policy. Recovery cannot bypass this decision."
     elif kind == ErrorKind.CAPABILITY_GAP:
-        action, reason = "replan_required", "能力缺口，交还上层 Agent 查证（agent_resolution_required）"
-    else:  # FATAL 或未预期
-        action, reason = "fail", "致命错误，不允许自动重试"
+        action, reason = "replan_required", "Missing capability. The calling agent must verify the requirement (agent_resolution_required)."
+    else:  # FATAL or unexpected
+        action, reason = "fail", "Fatal error. Automatic retry is disabled."
 
     decision = RecoveryDecision(
         decision=action,

@@ -1,11 +1,4 @@
-"""
-工程图 PDF 视觉 Diff：逐页栅格化对比，输出差异区块与叠加图。
-
-结构 Diff（drawing_diff.py）为主，本模块补充“版面是否真的变了”的像素证据：
-- 固定 DPI 渲染两版 PDF，逐页计算差异比例；
-- 按 block 网格聚合格子并合并相邻格子为差异区域（像素 + 毫米坐标）；
-- 产出 `<stem>-diff.png`（红 overlay）与 `<stem>-side.png`（左右对照）供人工复核。
-"""
+"""Compare drawing PDFs page by page and supplement structural evidence with changed regions and image overlays."""
 from __future__ import annotations
 
 import argparse
@@ -25,12 +18,8 @@ def _load_pymupdf():
     try:
         import pymupdf  # type: ignore
         return pymupdf
-    except ImportError:
-        try:
-            import fitz  # type: ignore
-            return fitz
-        except ImportError as exc:  # pragma: no cover - 环境缺库
-            raise RuntimeError("需要 PyMuPDF（pip install pymupdf）才能做 PDF 视觉 Diff") from exc
+    except ImportError as exc:  # pragma: no cover - optional dependency missing
+        raise RuntimeError("Visual PDF comparison requires PyMuPDF.") from exc
 
 
 def _load_pillow():
@@ -38,13 +27,13 @@ def _load_pillow():
         from PIL import Image, ImageChops  # type: ignore
         return Image, ImageChops
     except ImportError as exc:  # pragma: no cover
-        raise RuntimeError("需要 Pillow（pip install pillow）才能做 PDF 视觉 Diff") from exc
+        raise RuntimeError("Visual PDF comparison requires Pillow.") from exc
 
 
 def extract_text_lines(path: str | Path) -> list[list[str]]:
-    """@brief 逐页抽取文字行（归一化空白），用于文字层 Diff。"""
-    fitz = _load_pymupdf()
-    documents = fitz.open(str(path))
+    """Extract text lines from each page, normalizing whitespace for comparison."""
+    pymupdf = _load_pymupdf()
+    documents = pymupdf.open(str(path))
     pages: list[list[str]] = []
     try:
         for page in documents:
@@ -68,12 +57,12 @@ def _text_diff(before_lines: list[str], after_lines: list[str]) -> dict[str, lis
 
 
 def render_pdf(path: str | Path, dpi: int = DEFAULT_DPI) -> list[Any]:
-    """@brief 把 PDF 每页渲染为 RGB PIL 图像。"""
-    fitz = _load_pymupdf()
+    """Render each PDF page as an RGB Pillow image."""
+    pymupdf = _load_pymupdf()
     Image, _ = _load_pillow()
-    documents = fitz.open(str(path))
+    documents = pymupdf.open(str(path))
     zoom = dpi / 72.0
-    matrix = fitz.Matrix(zoom, zoom)
+    matrix = pymupdf.Matrix(zoom, zoom)
     pages = []
     try:
         for page in documents:
@@ -163,7 +152,7 @@ def diff_pdfs(
     out_dir: str | Path | None = None,
     stem: str = "drawing-diff",
 ) -> dict[str, Any]:
-    """@brief 对比两版 PDF，返回逐页差异区块与图像产物。"""
+    """Compare two PDFs and return changed regions and images for each page."""
     before_pages = render_pdf(before_path, dpi)
     after_pages = render_pdf(after_path, dpi)
     before_text = extract_text_lines(before_path)
@@ -235,11 +224,11 @@ def diff_pdfs(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="工程图 PDF 视觉 Diff")
+    parser = argparse.ArgumentParser(description="Visual comparison of drawing PDFs")
     parser.add_argument("--before", type=Path, required=True)
     parser.add_argument("--after", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path)
-    parser.add_argument("--out", type=Path, help="差异 JSON 路径")
+    parser.add_argument("--out", type=Path, help="Path to the comparison JSON file")
     parser.add_argument("--dpi", type=int, default=DEFAULT_DPI)
     parser.add_argument("--threshold", type=int, default=DEFAULT_THRESHOLD)
     parser.add_argument("--block-px", type=int, default=DEFAULT_BLOCK_PX)

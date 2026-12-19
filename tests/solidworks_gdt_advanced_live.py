@@ -1,4 +1,6 @@
-"""SW2026 多框/复合框及基准修饰的真实副本回归；不证明示例公差的制造合理性。"""
+"""Verify stacked and composite frames and datum modifiers in a SOLIDWORKS 2026 drawing copy.
+
+Sample tolerances are for API tests only."""
 import argparse
 from copy import deepcopy
 import json
@@ -15,7 +17,7 @@ from scripts.sw_session import SolidWorksSession
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path, required=True)
-    parser.add_argument("--plan", type=Path, required=True, help="已通过的四孔板源计划")
+    parser.add_argument("--plan", type=Path, required=True, help="Previously verified source plan for the four-hole plate.")
     args = parser.parse_args()
     base = json.loads(args.plan.read_text(encoding="utf-8-sig"))
     output = Path(tempfile.mkdtemp(prefix="sw_gdt_advanced_"))

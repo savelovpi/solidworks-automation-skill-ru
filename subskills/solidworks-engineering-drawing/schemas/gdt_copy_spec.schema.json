@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SolidWorks 2026 原生 GD&T 图纸副本计划",
+  "title": "SOLIDWORKS 2026 native GD&T drawing copy plan",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "sourceSha256", "sheet", "paperSize", "datums", "geometricTolerances"],

@@ -1,18 +1,4 @@
-"""
-@file design_audit.py
-@brief 把 DRC 从一次性 linter 升级为可追溯门禁：finding 指纹、基线 diff、让步单(waiver)、风险评分。
-
-设计规则检查（design_rule_check.py）产出的是一份 checks 报告；本模块提供围绕它的**审计工作流**，
-全部纯函数、离线可单测：
-
-- 指纹（fingerprint）：给每条 finding 一个稳定 id（规则+类别+目标），跨多次运行可追踪同一问题。
-- 基线 diff：对比上一版报告，分出 new / fixed / persisting，让评审只看增量。
-- 让步单（waiver）：带理由/责任人/有效期地豁免某条 finding；过期或不匹配的让步单不生效，
-  并单列出来。被让步的 finding 退出门禁判定，但仍留痕。
-- 风险评分：按严重度加权汇总未让步的 finding，给出分数与风险等级。
-
-这些让「设计审计」从“报个错”变成“可复核、可签署、可回归”的过程。
-"""
+"""Assign stable fingerprints to design review findings, apply waivers, score risk and compare revisions."""
 from __future__ import annotations
 
 import hashlib
@@ -26,7 +12,7 @@ RISK_BANDS = [(0.0, "none"), (1.0, "low"), (8.0, "medium"), (20.0, "high")]
 
 
 def finding_fingerprint(check: Mapping[str, Any]) -> str:
-    """@brief 由规则 id + 类别 + 目标生成稳定短指纹（不含易变的数值文字）。"""
+    """Build a short stable fingerprint from the rule ID, category and target, excluding volatile numeric messages."""
     rule_id = str(check.get("id") or "")
     category = str(check.get("category") or "")
     target = str(check.get("target") or check.get("appliesTo") or "")
@@ -36,7 +22,7 @@ def finding_fingerprint(check: Mapping[str, Any]) -> str:
 
 
 def attach_fingerprints(checks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """@brief 返回带 fingerprint 的 checks 副本。"""
+    """Return copies of checks annotated with fingerprints."""
     result = []
     for check in checks:
         item = dict(check)
@@ -46,7 +32,7 @@ def attach_fingerprints(checks: Sequence[Mapping[str, Any]]) -> list[dict[str, A
 
 
 def _actionable(checks: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-    """@brief 取出 fail/warning 的 finding，按指纹索引（后者覆盖同指纹）。"""
+    """Index failed and warning findings by fingerprint, keeping the last duplicate."""
     index: dict[str, dict[str, Any]] = {}
     for check in checks:
         if check.get("status") in ACTIONABLE_STATUSES:
@@ -58,7 +44,7 @@ def diff_findings(
     baseline_checks: Sequence[Mapping[str, Any]],
     current_checks: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """@brief 对比基线与当前报告的可处理 finding，分出 new / fixed / persisting。"""
+    """Classify actionable findings as new, fixed or persisting relative to the baseline."""
     baseline = _actionable(baseline_checks)
     current = _actionable(current_checks)
     new_ids = [fp for fp in current if fp not in baseline]
@@ -73,7 +59,7 @@ def diff_findings(
 
 
 def _waiver_matches(check: Mapping[str, Any], waiver: Mapping[str, Any]) -> bool:
-    """@brief 判断一条 finding 是否匹配某让步单。支持按 fingerprint 或 ruleId+target。"""
+    """Match a waiver by fingerprint or by rule ID and target."""
     fingerprint = check.get("fingerprint") or finding_fingerprint(check)
     if waiver.get("fingerprint"):
         return str(waiver["fingerprint"]) == fingerprint
@@ -87,22 +73,22 @@ def _waiver_matches(check: Mapping[str, Any], waiver: Mapping[str, Any]) -> bool
 
 
 def _date_le(a: str | None, b: str | None) -> bool:
-    """@brief ISO 日期字符串比较 a <= b；缺失视为不约束。"""
+    """Compare ISO dates in ascending order, treating absent dates as unbounded."""
     if not a or not b:
         return True
     return str(a) <= str(b)
 
 
 def validate_waiver(waiver: Mapping[str, Any]) -> dict[str, Any]:
-    """@brief 校验让步单必填项：匹配键、理由、责任人。"""
+    """Require a waiver match key, reason and owner."""
     if not isinstance(waiver, Mapping):
-        raise ValueError("waiver 必须是对象")
+        raise ValueError("waiver must be an object.")
     if not (waiver.get("fingerprint") or waiver.get("ruleId")):
-        raise ValueError("waiver 必须提供 fingerprint 或 ruleId")
+        raise ValueError("waiver requires fingerprint or ruleId.")
     if not str(waiver.get("reason") or "").strip():
-        raise ValueError("waiver 必须提供 reason")
+        raise ValueError("waiver requires a reason.")
     if not str(waiver.get("owner") or "").strip():
-        raise ValueError("waiver 必须提供 owner（责任人）")
+        raise ValueError("waiver requires an owner.")
     for key in ("createdOn", "expiresOn"):
         if waiver.get(key) is not None:
             try:
@@ -110,9 +96,9 @@ def validate_waiver(waiver: Mapping[str, Any]) -> dict[str, Any]:
                 if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
                     raise ValueError
             except ValueError as exc:
-                raise ValueError(f"waiver.{key} 必须是有效 YYYY-MM-DD 日期") from exc
+                raise ValueError(f"waiver.{key} must be a valid YYYY-MM-DD date.") from exc
     if waiver.get("createdOn") and waiver.get("expiresOn") and waiver["createdOn"] > waiver["expiresOn"]:
-        raise ValueError("waiver 生效日期不能晚于到期日期")
+        raise ValueError("The waiver effective date cannot be later than its expiration date.")
     return {
         "fingerprint": waiver.get("fingerprint"),
         "ruleId": waiver.get("ruleId"),
@@ -130,17 +116,14 @@ def apply_waivers(
     *,
     as_of_date: str | None = None,
 ) -> dict[str, Any]:
-    """@brief 对 checks 应用让步单：命中且未过期的 finding 打上 waived 标记并退出门禁。
-
-    @return {"checks": 带 waived 标记的副本, "applied": [...], "expired": [...], "unused": [...]}。
-    """
+    """Mark findings covered by current waivers and exclude them from the blocking decision."""
     if as_of_date is None:
         as_of_date = datetime.now(timezone.utc).date().isoformat()
     try:
         if not isinstance(as_of_date, str) or date.fromisoformat(as_of_date).isoformat() != as_of_date:
             raise ValueError
     except ValueError as exc:
-        raise ValueError("as_of_date 必须是有效 YYYY-MM-DD 日期") from exc
+        raise ValueError("as_of_date must be a valid YYYY-MM-DD date.") from exc
     validated = [validate_waiver(w) for w in waivers]
     active, expired, not_yet_valid = [], [], []
     for waiver in validated:
@@ -172,7 +155,7 @@ def apply_waivers(
 
 
 def gated_status(checks: Sequence[Mapping[str, Any]]) -> str:
-    """@brief 缺失证据或未执行的规则不能视为完整通过。"""
+    """Missing evidence or unexecuted rules preclude a complete pass."""
     statuses = {c.get("status") for c in checks if not c.get("waived")}
     if "fail" in statuses:
         return "fail"
@@ -192,7 +175,7 @@ def _band(score: float) -> str:
 
 
 def risk_score(checks: Sequence[Mapping[str, Any]], *, weights: Mapping[str, float] | None = None) -> dict[str, Any]:
-    """@brief 按严重度加权汇总未让步的 finding，给出分数、等级与分项。"""
+    """Compute a weighted score, level and breakdown from the severity of unwaived findings."""
     w = dict(DEFAULT_RISK_WEIGHTS)
     if weights:
         w.update({k: float(v) for k, v in weights.items()})
@@ -215,10 +198,7 @@ def summarize_audit(
     as_of_date: str | None = None,
     risk_weights: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
-    """@brief 一站式审计：指纹 -> 让步 -> 门禁状态 -> 风险评分 -> 基线 diff。
-
-    @return {"checks": 处理后的 checks, "gatedStatus", "risk", "waivers", "diff"}。
-    """
+    """Apply fingerprints and waivers, evaluate status and risk, and compare with the baseline."""
     fingered = attach_fingerprints(checks)
     waiver_result = apply_waivers(fingered, waivers or [], as_of_date=as_of_date)
     processed = waiver_result["checks"]
@@ -246,15 +226,7 @@ def assert_no_regression(
     tolerance: float = 0.0,
     block_new_severities: Sequence[str] = ("critical",),
 ) -> dict[str, Any]:
-    """@brief 回归门禁：候选版本相对基线不得变差，否则拒绝。
-
-    “变差”有两种，任一成立即拒绝：
-    1. 未让步 finding 的加权风险分高于基线（超过 tolerance）；
-    2. 出现了 block_new_severities（默认 critical）级别的**新增**未让步 finding——
-       即使总分因别处改善而下降，也不能用一个新的致命问题去换分数。
-    已让步(waived)的 finding 不计入。用于“修改/修复方案是否让设计更差”的把关，
-    与 diff_findings / risk_score 共用同一套指纹与权重，所以结论可解释、可追溯。
-    """
+    """Reject increased risk beyond tolerance or new unwaived findings at a blocked severity."""
     baseline = attach_fingerprints(baseline_checks)
     candidate = attach_fingerprints(candidate_checks)
     base_risk = risk_score(baseline, weights=weights)
@@ -268,11 +240,11 @@ def assert_no_regression(
     ]
     reasons: list[str] = []
     if delta > float(tolerance):
-        reasons.append(f"风险分由 {base_risk['score']:g} 升至 {cand_risk['score']:g}（+{delta:g}，容差 {float(tolerance):g}）")
+        reasons.append(f"Risk score increased from {base_risk['score']:g} to {cand_risk['score']:g} (+{delta:g}, tolerance {float(tolerance):g}).")
     for finding in blocked_new:
-        reasons.append(f"新增 {finding.get('severity')} 级问题 {finding.get('id')}（{finding.get('target') or '-'}）：{finding.get('message', '')}")
+        reasons.append(f"New {finding.get('severity')} finding {finding.get('id')} ({finding.get('target') or '-'}): {finding.get('message', '')}")
 
-    # 问题因缺失证据而消失时，不能把它当作修复。
+    # A missing check cannot prove the original problem was fixed.
     info_checks = [item for item in candidate if item.get("status") == "info"]
     uncertain = [finding for finding in diff["fixed"] if any(
         info.get("id") == finding.get("id") or
@@ -281,7 +253,7 @@ def assert_no_regression(
         for info in info_checks
     )]
     if uncertain:
-        reasons.append("候选版本对应类别缺少证据，不能确认基线问题已修复")
+        reasons.append("The candidate lacks the category evidence needed to confirm that the baseline issue was fixed.")
 
     return {
         "passed": not reasons,

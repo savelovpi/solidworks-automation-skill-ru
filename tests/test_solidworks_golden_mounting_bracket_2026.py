@@ -1,4 +1,4 @@
-"""@brief 离线验收器契约测试；合成测量记录不代表真实 CAD 结果。"""
+"""Offline acceptance tests using synthetic measurements."""
 from copy import deepcopy
 import math
 import json
@@ -13,7 +13,7 @@ from solidworks_golden_mounting_bracket_2026 import expected_volume, load_case, 
 
 
 def valid_measurements():
-    """@brief 构造验收器输入夹具；不启动、模拟或声称已执行 SolidWorks。"""
+    """Build acceptance inputs without starting SOLIDWORKS."""
     _, spec = load_case()
     holes = [{"diameter_mm": 7, "position_mm": [x, y, 0], "axis": [0, 0, 1], "axial_length_mm": 10}
              for x, y in spec["hole_centers_mm"]]
@@ -27,7 +27,7 @@ def valid_measurements():
 
 
 def test_analytic_volume_and_definition():
-    """@brief 固定 P0 规格及解析体积，防止误改夹具后假成功。"""
+    """Keep the bracket specification and analytical volume fixed."""
     workflow, spec = load_case()
     assert workflow["id"] == "mounting_bracket"
     assert math.isclose(expected_volume(spec), 94460.619599741, abs_tol=1e-6)
@@ -57,20 +57,20 @@ def test_analytic_volume_and_definition():
     lambda s: s.update(thickness_mm=9),
 ])
 def test_geometric_or_unknown_evidence_never_passes(mutation):
-    """@brief 孔位、孔径、盲孔、约束、未知状态等故障必须被验收拒绝。"""
+    """Reject incorrect hole centers, diameters, blind holes or unclear constraint states."""
     snapshot = valid_measurements()
     mutation(snapshot)
     assert validate_snapshot(snapshot, load_case()[1])["status"] == "fail"
 
 
 def complete_report(output, pid=12345, manual=True):
-    """@brief 合成契约输入；这些记录不来自 CAD，绝不计入真机运行统计。"""
+    """Use synthetic records only for offline contract checks."""
     quality = {"status": "pass", "constrained_status": 3, "fix_count": 0, "dimension_count": 2, "errors": []}
     report = {"backend": "real-solidworks-2026", "mock": False, "version": {"year": 2026},
               "runtime_config": {}, "runtime_diagnostics": {"status": "pass", "blocked_reasons": [],
               "checks": dict.fromkeys(("windows", "python_64_bit", "pythoncom", "win32com", "comtypes"), True)},
               "process_created_at": "2026-10-23T00:00:00+00:00",
-              "connection": {"requested_version": 2026, "actual_version": 2026, "process_id": pid, "started_by_cad_studio": True},
+              "connection": {"requested_version": 2026, "actual_version": 2026, "process_id": pid, "started_by_automation": True},
               "processes_before": {}, "cleanup": {"status": "pass", "owned_pid": pid, "remaining_documents": 0,
                                                     "exit_requested": True, "processes_after": {}, "errors": []},
               "base_constraints": deepcopy(quality), "hole_constraints": deepcopy(quality), "output_dir": str(output),
@@ -90,7 +90,7 @@ def complete_report(output, pid=12345, manual=True):
 
 @pytest.mark.parametrize("status,manual", [("pass", True), ("warn", False), ("fail", False), ("unknown", False), ("pass", None)])
 def test_review_never_becomes_false_completion(tmp_path, status, manual):
-    """@brief 即使建模成功，WARN/FAIL/未知/人工标志也必须阻断。"""
+    """Block completion on review warnings, failures, unknowns or pending manual checks."""
     report = complete_report(tmp_path)
     report["review"]["evaluation"].update(status=status, manual_review_required=manual)
     golden.adapt_terminal(report, tmp_path, load_case()[1])
@@ -99,7 +99,7 @@ def test_review_never_becomes_false_completion(tmp_path, status, manual):
 
 
 def test_cleanup_and_step_reopen_required(tmp_path):
-    """@brief 清理失败、缺少交付重开和预览均不能完成。"""
+    """Reject failed cleanup, missing reopen evidence and absent previews."""
     report = complete_report(tmp_path)
     for field in ("cleanup", "step_reopened"):
         changed = deepcopy(report)
@@ -110,7 +110,7 @@ def test_cleanup_and_step_reopen_required(tmp_path):
 
 
 def test_instant3d_underlying_type_must_be_read():
-    """@brief 接受已回读的 Cut 底层类型；未知 ICE 不可直接视为切除。"""
+    """Accept an identified cut type and reject an unresolved ICE feature."""
     snapshot = valid_measurements()
     snapshot["features"]["features"] = [{"type": "Extrusion"}, {"type": "ICE", "underlying_type": "Cut"}]
     assert validate_snapshot(snapshot, load_case()[1])["status"] == "pass"
@@ -119,7 +119,7 @@ def test_instant3d_underlying_type_must_be_read():
 
 
 def test_step_split_faces_require_full_area_and_full_circles():
-    """@brief STEP 半圆接缝不得被误判为槽；缺面或缺弧仍不能通过。"""
+    """Merge STEP seam arcs without accepting a missing face or incomplete arc."""
     snapshot = valid_measurements()
     snapshot["geometry"]["holes"] = []
     snapshot["geometry"]["cylindrical_faces"] = [
@@ -136,14 +136,14 @@ def test_step_split_faces_require_full_area_and_full_circles():
 
 
 def make_evidence(output, pid=12345, mutation=None, manual=True):
-    """@brief 仅在 pytest 临时目录生成合成证据，用真实 Core/哈希/Ledger 测验收器。"""
+    """Use pytest fixtures with the actual core, digest and ledger checks."""
     output.mkdir()
     report = complete_report(output, pid, manual)
     report["artifact_baseline"] = golden.capture_artifact_baseline(output)
     if mutation:
         mutation(report)
     golden.adapt_terminal(report, output, load_case()[1])
-    # 占位字节只用于完整性故障注入，不是 CAD/图像，不在真机统计中出现。
+    # Placeholder bytes are for integrity tests only and never count as native evidence.
     for name in golden.required_evidence(report.get("trace_run_id", output.name)):
         path = output / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -158,13 +158,13 @@ def make_evidence(output, pid=12345, mutation=None, manual=True):
 
 
 def verdict(report, expected="blocked"):
-    """@brief 每次读取磁盘证据，不能只相信已存的验收标志。"""
+    """Reread disk evidence instead of trusting the recorded verdict."""
     return golden.acceptance_result(report, load_case()[1], expected,
                                     golden.inspect_evidence(Path(report["output_dir"]), report))
 
 
 def test_expected_manual_block_is_accepted_but_never_completed(tmp_path):
-    """@brief 真正执行 Verification 后得到预期阻塞，测试成功不改变业务状态。"""
+    """An expected review block passes the test while the task stays blocked."""
     report = make_evidence(tmp_path / "run-01")
     assert report["acceptance_status"] == verdict(report)["acceptance_status"] == "passed"
     assert report["task_status"] == report["execution_core"]["status"] == "blocked"
@@ -189,12 +189,12 @@ def test_expected_manual_block_is_accepted_but_never_completed(tmp_path):
     lambda r: r["cleanup"].update(status="failed"),
     lambda r: r["cleanup"].update(remaining_documents=1),
     lambda r: r["cleanup"].update(processes_after={12345: 2026}),
-    lambda r: r["connection"].update(started_by_cad_studio=False),
-    lambda r: r.update(error="BLOCKED: 许可证缺失"),
+    lambda r: r["connection"].update(started_by_automation=False),
+    lambda r: r.update(error="BLOCKED: Missing license"),
     lambda r: r.update(mock=True),
 ])
 def test_expected_block_does_not_hide_workflow_faults(tmp_path, mutation):
-    """@brief 错误孔径/孔位、材料、约束、Review、清理和其它阻塞绝不能通过。"""
+    """Reject a bad hole, material, constraint, review, cleanup or unrelated blocker."""
     report = make_evidence(tmp_path / "run-01", mutation=mutation)
     assert report["task_status"] != "completed"
     assert report["acceptance_status"] == verdict(report)["acceptance_status"] == "failed"
@@ -203,7 +203,7 @@ def test_expected_block_does_not_hide_workflow_faults(tmp_path, mutation):
 @pytest.mark.parametrize("artifact", ["mounting_bracket.SLDPRT", "mounting_bracket.step", "reopened.json",
                                       "review/mounting_bracket_front.bmp", "ledgers/run-01.ledger.json", "sha256.json"])
 def test_missing_artifact_fails_even_if_task_is_expected_blocked(tmp_path, artifact):
-    """@brief 删除任一必要产物后，旧 passed/blocked 标志不能让验收继续通过。"""
+    """Reject missing required artifacts even when an earlier acceptance passed."""
     output = tmp_path / "run-01"
     report = make_evidence(output)
     (output / artifact).unlink()
@@ -211,7 +211,7 @@ def test_missing_artifact_fails_even_if_task_is_expected_blocked(tmp_path, artif
 
 
 def test_removed_artifact_cannot_be_hidden_by_rehashing(tmp_path):
-    """@brief 即使重新生成清单和 Ledger，固定必需产物集合也不能被缩减。"""
+    """Keep the required artifact list fixed when regenerating manifests and ledgers."""
     output = tmp_path / "run-01"
     report = make_evidence(output)
     (output / "mounting_bracket.step").unlink()
@@ -221,7 +221,7 @@ def test_removed_artifact_cannot_be_hidden_by_rehashing(tmp_path):
 
 
 def test_hash_and_ledger_faults_are_rejected(tmp_path):
-    """@brief 文件篡改及 Ledger 覆盖缺失都不能被 expected-terminal 放行。"""
+    """An expected terminal state cannot excuse altered files or missing ledger entries."""
     output = tmp_path / "run-01"
     report = make_evidence(output)
     (output / "mounting_bracket.step").write_bytes(b"corrupted")
@@ -231,7 +231,7 @@ def test_hash_and_ledger_faults_are_rejected(tmp_path):
     ledger = json.loads(path.read_text(encoding="utf-8"))
     ledger["artifacts"].pop()
     golden.write_json(path, ledger)
-    # 更新清单仍无法掩盖 Ledger 缺失：不是只测清单是否与文件匹配。
+    # Refreshing the manifest cannot compensate for a missing ledger entry.
     manifest_path = output / "sha256.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     for entry in manifest:
@@ -250,7 +250,7 @@ def test_hash_and_ledger_faults_are_rejected(tmp_path):
     lambda r: r.update(task_status="unknown"),
 ])
 def test_terminal_or_manual_flag_mismatch_is_not_accepted(tmp_path, mutation):
-    """@brief 注入非人工阻塞、错误 Core 终态或手动清除人工标记必须失败。"""
+    """Reject unexpected blockers, an incorrect terminal state or a cleared review flag."""
     output = tmp_path / "run-01"
     report = make_evidence(output)
     mutation(report)
@@ -260,7 +260,7 @@ def test_terminal_or_manual_flag_mismatch_is_not_accepted(tmp_path, mutation):
 
 @pytest.mark.parametrize("fault", [None, "diameter", "position", "missing", "review", "cleanup", "core"])
 def test_cli_expected_block_exit_code_with_fault_injection(tmp_path, monkeypatch, fault):
-    """@brief 离线 CLI 契约：五轮合成输入中任一故障必须非零；不会启动 CAD。"""
+    """An offline CLI fault in any of the five runs must produce a nonzero exit."""
     mutations = {"diameter": lambda r: r["built"]["geometry"]["holes"][0].update(diameter_mm=6),
                  "position": lambda r: r["reopened"]["geometry"]["holes"][0].update(position_mm=[0, 0, 0]),
                  "review": lambda r: r["review"]["evaluation"].update(status="fail"),
@@ -283,14 +283,14 @@ def test_cli_expected_block_exit_code_with_fault_injection(tmp_path, monkeypatch
 
 
 def test_cli_blocked_requires_five_runs_before_creating_output(tmp_path):
-    """@brief 禁止用单轮或空运行满足五轮预期终态验收。"""
+    """Reject a single run or empty suite in five-run mode."""
     with pytest.raises(SystemExit) as error:
         golden.main(["--output", str(tmp_path / "cli"), "--expected-terminal", "blocked"])
     assert error.value.code == 2 and not (tmp_path / "cli").exists()
 
 
 def test_duplicate_pid_or_incomplete_suite_cannot_pass(tmp_path):
-    """@brief 即使每轮单独通过，重复实例或不足五轮也不能整体通过。"""
+    """Duplicate instances or insufficient runs invalidate the suite."""
     reports = [make_evidence(tmp_path / f"run-{i:02d}") for i in range(1, 6)]
     summary = golden.summarize_runs(reports, load_case()[1], "blocked")
     assert summary["acceptance_status"] == "failed" and summary["suite_checks"]["independent_processes"] is False
@@ -298,7 +298,7 @@ def test_duplicate_pid_or_incomplete_suite_cannot_pass(tmp_path):
 
 
 def test_cli_default_is_strict_completion(tmp_path, monkeypatch):
-    """@brief 不传模式时仍要求 completed；正常人工 BLOCKED 也必须非零。"""
+    """Require completion by default, including a nonzero exit for a review block."""
     report = make_evidence(tmp_path / "run-01")
     monkeypatch.setattr(golden, "run_once", lambda *args: report)
     assert golden.main(["--output", str(tmp_path / "cli")]) == 1
@@ -307,11 +307,11 @@ def test_cli_default_is_strict_completion(tmp_path, monkeypatch):
 
 
 def test_evidence_write_failure_cannot_preserve_passed_acceptance(tmp_path, monkeypatch):
-    """@brief 最后封存报告失败，必须撤销验收 passed，并保留错误。"""
+    """Invalidate earlier acceptance and retain the error if finalization fails."""
     output = tmp_path / "run-01"
     report = make_evidence(output)
     def fail_write(*args):
-        """@brief 注入磁盘写入失败。"""
+        """Simulate a disk write failure."""
         raise OSError("injected disk error")
     monkeypatch.setattr(golden, "write_evidence_bundle", fail_write)
     golden.finalize_report(output, report, load_case()[1], "blocked")

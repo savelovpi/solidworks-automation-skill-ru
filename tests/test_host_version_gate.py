@@ -1,4 +1,4 @@
-"""@brief 未验证 SolidWorks 主机门禁与 PDF 导出回退回归（不启动 CAD）。"""
+"""Check Host version gate regression."""
 from __future__ import annotations
 
 import json
@@ -57,13 +57,13 @@ def test_native_wire_allows_verified_sw2026(monkeypatch):
 
 
 def test_pdf_export_tool_blocks_unverified_host(tmp_path, monkeypatch):
-    """@brief PDF 在未验证主机上直接 blocked，不能先触发底层导出异常。"""
+    """Check Pdf export tool blocks unverified host."""
     _patch_version(monkeypatch, 2027, "35.0.0")
     monkeypatch.setattr(server, "_automation_loaded", True)
     monkeypatch.setattr(server, "_active_model_required", lambda: (object(), object()))
 
     def unexpected_export(*_args, **_kwargs):
-        raise AssertionError("未验证主机不得执行 PDF 导出")
+        raise AssertionError("Unverified host must not export PDF")
 
     monkeypatch.setattr(server, "export_to_pdf", unexpected_export, raising=False)
     result = json.loads(server.solidworks_export_active(server.SolidWorksExportInput(
@@ -76,7 +76,7 @@ def test_pdf_export_tool_blocks_unverified_host(tmp_path, monkeypatch):
 
 
 def test_export_to_pdf_uses_session_app_object(tmp_path):
-    """@brief 动态 IModelDoc2 缺少 GetSldWorksObject 时，PDF 导出改用会话对象。"""
+    """Check Export to pdf uses session app object."""
 
     class FakePdfData:
         def SetSheets(self, count, names):

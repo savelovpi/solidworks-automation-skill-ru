@@ -1,10 +1,6 @@
-# 孔向导标注与定位尺寸
+# Hole Wizard callouts and location dimensions
 
-适用范围为 SW2026 单零件的孔向导盲孔、贯穿柱形沉孔和直盲槽。只读测量视图引用的活动配置，从可见入口边和孔向导定义回读位置、规格和实例数。单个圆孔可按用户选定的基准边生成关联定位尺寸。
-
-## 在 DrawingSpec 中声明
-
-在 [基础 DrawingSpec](drawing.md) 中加入下列字段。使用模型特征树中的实际特征名，为标注和定位尺寸选择图纸位置。
+Use this workflow for a SOLIDWORKS 2026 part with a blind hole, through counterbore or straight blind slot. Select the actual feature name and view on the saved configuration. Add the following fields to the [base request](drawing.md).
 
 ```json
 {
@@ -34,12 +30,8 @@
 }
 ```
 
-`datumEdge` 的两端为模型 XYZ 毫米坐标。水平定位使用投影中的竖直基准边，垂直定位使用水平基准边。出图器从视图变换回读孔心与基准边的距离，并校验生成的原生尺寸值。`positionMm` 为图纸左下角起算的毫米坐标。
+Define `datumEdge` endpoints in model XYZ millimeters. A horizontal dimension uses a vertical datum edge in the drawing view. For a vertical dimension, choose a horizontal edge. Locate annotations via `positionMm` measured from the lower left of the sheet.
 
-直槽每项对应一个孔向导直槽，槽宽与全长从圆弧和特征定义相互核对。槽和成组孔需要定位时，在 `requiredDimensions` 中明确几何目标。
+Check the location against the projected center and referenced edge. For a slot, compare the arc geometry with the feature width and overall length. Specify explicit geometric targets in `requiredDimensions` for slot or group location dimensions.
 
-## 出图与验收
-
-将规格路径传给 MCP `solidworks_generate_drawing`，或运行 `scripts/sw_drawing_package.py --spec <规格> --output-dir <输出目录>`。原生标注和定位尺寸参与保存重开核验，PDF 复核逐段匹配标注中的尺寸、深度及文字。工程图结构中的 `hole_callouts` 记录实际特征、入口圆边、标注变量和渲染文字。生成报告中的 `holeLocationDimensions` 记录按基准边测得的定位值。
-
-旧版 `holeCallouts` 的 `text` 字段可用于审查已有原生孔标注。工程师复核图面、尺寸链及设计公差后再交付制造。
+The resulting `hole_callouts` records identify the native annotation, entry edge, variables and rendered text. Check `holeLocationDimensions` against the selected datum and verify both the saved association and PDF. A legacy `text` request can describe a review requirement but cannot choose a feature.

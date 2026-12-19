@@ -1,4 +1,4 @@
-"""剖视/局部视图局部坐标直连通道（画布直出）契约测试。"""
+"""Test section and detail views drawn directly in local sketch coordinates."""
 import sys
 from pathlib import Path
 
@@ -11,7 +11,7 @@ import drawing_workflow as wf  # noqa: E402
 
 
 class FakeTransform:
-    # IMathTransform.ArrayData：前 9 项旋转、9..11 平移、12 比例。
+    # IMathTransform.ArrayData stores rotation at 0 to 8, translation at 9 to 11 and scale at 12.
     def __init__(self, tx=0.0, ty=0.0, scale=1.0):
         self.ArrayData = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, tx, ty, 0.0, scale, 0.0, 0.0, 0.0]
 
@@ -22,7 +22,7 @@ class FakeSketch:
 
 
 class FakeView:
-    Name = "工程图视图1"
+    Name = "Drawing View1"
 
     def __init__(self, box=None, view_type=7):
         self._box = box or {"left": 0.1, "bottom": 0.05, "right": 0.22, "top": 0.11}
@@ -32,7 +32,7 @@ class FakeView:
         return dict(self._box)
 
     def GetSketch(self):
-        # 1:1 视图的草图原点在视图中心：图纸坐标减去中心即视图局部坐标。
+        # At 1:1, subtract the view center from the sheet point to get local sketch coordinates.
         cx = (self._box["left"] + self._box["right"]) * 0.5
         cy = (self._box["bottom"] + self._box["top"]) * 0.5
         return FakeSketch(FakeTransform(tx=-cx, ty=-cy))
@@ -86,7 +86,7 @@ def test_sheet_millimeter_inputs_still_convert_via_base_center(monkeypatch):
     }}
     result = wf.create_auxiliary_views(None, spec, layout(), {"front": FakeView()})
     assert result["status"] == "pass"
-    # 基础视图中心 = ((0.1+0.22)/2, (0.05+0.11)/2) = (0.16, 0.08)
+    # The midpoint of the base view bounds is (0.16, 0.08).
     assert captured["section"]["line_m"] == pytest.approx([-0.06, -0.03, -0.05, -0.03])
     assert captured["detail"]["center_m"] == pytest.approx([0.0, 0.0])
     assert "lineMm" not in result["views"][0]["derived"]

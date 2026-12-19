@@ -1,4 +1,4 @@
-"""Issue #93：cut+midplane 语义修复与未验证主机门禁真机回归（需已装 SolidWorks）。"""
+"""Issue93 regression regression."""
 import argparse
 import json
 import math
@@ -23,14 +23,14 @@ REMOVED_MM3 = math.pi * 4.0 ** 2 * 10.0
 
 
 def volume(model):
-    """回读单实体体积，单位立方毫米。"""
+    """Volume."""
     bodies = list(get(model, "GetBodies2", 0, False) or [])
     assert len(bodies) == 1
     return float(get(bodies[0], "GetMassProperties", 1.)[3]) * 1e9
 
 
 def assert_gates(sw, year, report):
-    """已验证主机不得被门禁误伤，未验证主机必须返回结构化 blocked。"""
+    """Assert gates."""
     assert server._host_version_blocked(sw, "holes_and_finishing") is None
     assert server._host_version_blocked(sw, "export_delivery") is None
     assert sw_native_wire._unverified_host_payload(sw) is None
@@ -44,15 +44,15 @@ def assert_gates(sw, year, report):
 
 
 def run(version, output):
-    """板件上执行 cut+midplane，核对真实减料量，并验证主机版本门禁。"""
+    """Run."""
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     before = solidworks_processes()
-    assert before is not None and len(before) <= 1, "验收需要至多一个 SolidWorks 实例"
+    assert before is not None and len(before) <= 1, "At most one SOLIDWORKS instance is allowed"
     report = {"status": "failed", "cases": []}
     try:
         with SolidWorksSession(version=version, wait_seconds=60) as session:
-            assert get(session.sw, "GetDocumentCount") == 0, "需空白会话"
+            assert get(session.sw, "GetDocumentCount") == 0, "Requires an empty session"
             info = get_sw_version(session.sw)
             report["environment"] = info
             model = session.new_part()
@@ -65,7 +65,7 @@ def run(version, output):
                 server.SolidWorksSketchOnPlaneInput(
                     plane_name="Front Plane", shape="circle",
                     center_x_mm=0.0, center_y_mm=0.0, radius_mm=4.0,
-                    # midplane 的 D1 是总深度（两侧各一半）：20mm 才能贯穿 10mm 板
+
                     depth_mm=20.0, cut=True, midplane=True,
                 )
             ))
@@ -73,7 +73,7 @@ def run(version, output):
             assert payload["status"] == "ok", payload
             assert payload["operation"] == "cut", payload
             assert payload["feature_created"] is True, payload
-            assert math.isclose(removed, REMOVED_MM3, abs_tol=1e-4), f"减料量异常: {removed}"
+            assert math.isclose(removed, REMOVED_MM3, abs_tol=1e-4), f"Unexpected removed volume {removed}"
 
             path = output / "cut-midplane.SLDPRT"
             assert session.save(model, str(path))

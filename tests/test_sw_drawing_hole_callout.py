@@ -1,4 +1,4 @@
-"""孔向导落图规格、入口几何和多段 PDF 文字的离线回归。"""
+"""Offline checks for Hole Wizard specifications, entrance geometry and multiline PDF callouts."""
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +12,7 @@ from scripts import sw_drawing_review
 def spec(callout):
     return {
         "schemaVersion": "1.0", "sourceModel": "C:/cad/plate.sldprt", "documentType": "part",
-        "standard": "GB_T", "projection": "first_angle", "paperSize": "A3",
+        "standard": "ESKD", "projection": "first_angle", "paperSize": "A3",
         "views": {"front": {}, "top": {}, "right": {}},
         "professionalAnnotations": {"holeCallouts": [callout]},
         "outputs": {"slddrw": True, "pdf": True, "report": True},
@@ -57,7 +57,7 @@ def test_slot_opening_edges_prove_full_length(expected_length, valid):
     if valid:
         assert [target["centerMm"][0] for target, _ in _visible_openings(view, feature)] == [-7, 7]
     else:
-        with pytest.raises(ValueError, match="全长"):
+        with pytest.raises(ValueError, match="overall length"):
             _visible_openings(view, feature)
 
 

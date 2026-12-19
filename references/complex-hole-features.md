@@ -1,61 +1,54 @@
-# 复杂孔槽自动化
+# Complex Hole and Slot Automation
 
-## 支持范围
+> These examples describe the underlying API. For agent actions, use only enabled [local MCP tools](mcp-server.md) and observe their path and approval checks. If a capability is unavailable, report the limitation.
 
-`scripts/sw_hole_features.py` 使用草图和切除特征创建以下结构：
+## Supported scope
 
-- 定深盲孔。
-- 完全贯穿孔。
-- 通孔 + 圆柱沉孔的两级复合孔。
-- 通孔 + 指定包含角的锥形沉头孔。
-- 两端为半圆的直槽，支持贯穿或定深。
-- 按显式坐标创建的孔阵列。
+`scripts/sw_hole_features.py` creates these structures with sketches and cut features.
 
-该模块不调用 `HoleWizard5`。Hole Wizard 的长参数和版本差异没有完成官方签名与真实版本验证前，禁止凭记忆拼接参数。
+- Fixed-depth blind holes.
+- Through-all holes.
+- Two-stage compound holes with a through hole and cylindrical counterbore.
+- Through hole + conical countersink with a specified included angle.
+- Straight slots with semicircular ends, through-all or fixed-depth.
+- Hole patterns built from explicit coordinates.
 
-## 单位与基准
+This module does not call `HoleWizard5`. Until official signatures and real-version behavior are verified, do not assemble Hole Wizard's long argument lists from memory.
 
-- 所有输入长度使用米，建议由 `sw_connect.mm()` 转换。
-- `center`、`start`、`end` 是目标草图平面的局部二维坐标。
-- 默认基准面是 `Front Plane`，中文版由 `sw_part.start_sketch()` 自动兼容。
-- 创建参数证据同时输出米和毫米字段，但毫米字段只用于报告，不回传 COM。
+## Units and references
 
-## 切除方向
+- Python wrapper lengths use meters. The MCP request uses the units in its schema. Apply `sw_connect.mm()` once when converting a millimeter value for COM.
+- `center`, `start` and `end` are local 2D coordinates in the target sketch plane.
+- The default reference is `Front Plane`. `sw_part.start_sketch()` handles localized aliases.
+- Creation evidence includes meter and millimeter fields. Millimeter fields are reporting-only and are not passed back to COM.
 
-单向切除默认沿既有方向延伸；当材料位于草图基准面的另一侧时（例如板位于 `Z=-20…0` 而草图画在 `Z=0` 的 Front Plane），默认方向会切向空侧，SolidWorks 返回空特征。
+## Cut direction
 
-所有创建函数（含 MCP 工具 `solidworks_create_hole_feature`）都提供可选参数 `reverse_direction`，显式指定反向单侧切除：
+A one-sided cut can point away from the material. For example, a plate can occupy Z = -20 to 0 mm with its sketch at Z = 0. Check the sketch normal and material side before creating the feature.
 
-- 省略时为 `false`，保持既有默认方向。
-- 设为 `true` 时，盲孔、通孔、沉孔的贯穿段与沉孔段、以及半圆端槽都反向切除。
-- 沉头孔的锥面倒角仍按草图面一侧的入口圆边生成，`reverse_direction` 只影响通孔切除。
-- 参数证据中的 `reverse_direction` 字段记录本次请求值；失败诊断的 `direction_reversed` 记录实际传给 `FeatureCut4` 的 `Dir` 标志。
-- 封装不会在失败时自动反向重试；方向必须由调用方显式给出。
+The wrappers and `solidworks_create_hole_feature` accept `reverse_direction`, which defaults to `false`. A value of `true` reverses blind and through cuts, both stages of a counterbore and semicircular-ended slots. For a countersink it reverses the through cut only. The chamfer still uses the entrance circle on the sketch plane.
 
-```python
-through = create_through_hole(model, (mm(0), mm(0)), mm(6), reverse_direction=True)
-```
+The evidence field `reverse_direction` records the request. The failure detail `direction_reversed` records the actual `FeatureCut4` direction flag. The wrapper never retries in the opposite direction automatically.
 
-
-## 示例
+## Example
 
 ```python
-from sw_connect import mm
-from sw_hole_features import (
+from scripts.sw_connect import mm
+from scripts.sw_hole_features import (
     create_blind_hole,
     create_counterbore_hole,
     create_countersink_hole,
     create_semicircular_slot,
 )
 
-blind = create_blind_hole(model, (mm(20), mm(20)), mm(8), mm(10), name="H1_盲孔")
+blind = create_blind_hole(model, (mm(20), mm(20)), mm(8), mm(10), name="H1_BlindHole")
 counterbore = create_counterbore_hole(
     model,
     (mm(50), mm(20)),
     hole_diameter=mm(6),
     counterbore_diameter=mm(12),
     counterbore_depth=mm(4),
-    name="H2_沉孔",
+    name="H2_Counterbore",
 )
 countersink = create_countersink_hole(
     model,
@@ -63,7 +56,7 @@ countersink = create_countersink_hole(
     hole_diameter=mm(5),
     countersink_diameter=mm(10),
     included_angle_deg=90,
-    name="H3_沉头",
+    name="H3_Countersink",
 )
 slot = create_semicircular_slot(
     model,
@@ -71,24 +64,24 @@ slot = create_semicircular_slot(
     (mm(60), mm(50)),
     width=mm(10),
     depth=0,
-    name="S1_半圆端槽",
+    name="S1_SemicircularEndedSlot",
 )
 ```
 
-## 验收证据
+## Acceptance evidence
 
-创建函数返回的是参数证据，不是几何验收结论。交付前必须继续执行：
+Creation functions return parameter evidence. Verify the resulting geometry before delivery.
 
-1. `sw_review.collect_geometry_measurements()` 读取 B-Rep 圆柱面。
-2. `sw_review.validate_hole_positions()` 验证孔径和孔轴线位置。
-3. 对盲孔深度、沉孔深度和沉头角度回读特征参数，或用剖视图人工复核。
-4. 半圆槽端部圆柱面必须进入 `slot_arc_candidates`，不能被计入圆孔数量。
-5. 复合孔应在 `compound_holes` 中出现同轴多直径孔段。
+1. Read B-Rep cylindrical faces with `sw_review.collect_geometry_measurements()`.
+2. Verify hole diameters and axis positions with `sw_review.validate_hole_positions()`.
+3. Read back blind-hole depth, counterbore depth and countersink angle from feature definitions, or review them in a section view.
+4. Slot-end cylindrical faces must appear in `slot_arc_candidates`. Do not count them as round holes.
+5. Compound holes should appear in `compound_holes` as coaxial segments of different diameters.
 
-推荐每个孔至少记录：孔型、规格、数量、基准边定位、中心距、深度/贯穿状态、尺寸公差和证据来源。
+For each hole, record at least its type, specification, quantity, location from datum edges, center distances, depth/through condition, dimensional tolerances and evidence source.
 
-## 已知限制
+## Known limitations
 
-- 锥形沉头使用通孔入口圆边的角度/距离倒角。入口边按圆心、半径和基准面位置筛选，不依赖临时边线名称；倒角后仍必须查看剖视图确认入口方向。
-- B-Rep 单独不能可靠区分盲孔和通孔；必须与创建参数或特征定义回读交叉验证。
-- 当前孔阵列按显式孔位逐个建特征，优先保证可审计性；大量规则阵列后续可增加 Linear/Circular Pattern 封装。
+- Conical countersinks use an angle/distance chamfer on the through-hole entrance edge. Select that edge by center, radius and reference-plane position, not transient edge names. Inspect a section after chamfering to confirm entrance direction.
+- B-Rep alone cannot reliably distinguish blind and through holes. Cross-check creation parameters or feature-definition readback.
+- Current hole patterns create individual features at explicit positions for auditability. Large regular patterns may later use Linear/Circular Pattern wrappers.

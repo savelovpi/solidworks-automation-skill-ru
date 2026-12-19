@@ -1,4 +1,4 @@
-"""常规直角支架的原生筋回归；需独占空白SW会话，结果仍需目视复核。"""
+"""Rib regression regression."""
 import argparse
 import hashlib
 import json
@@ -20,13 +20,7 @@ from scripts.sw_sketch_quality import fully_define_sketch
 
 
 def ribs(model):
-    """枚举模型的原生筋特征。
-
-    参数:
-        model: 待读取的零件文档。
-    返回:
-        按设计树顺序排列的 Rib 特征列表。
-    """
+    """Ribs."""
     result = []
     feature = g(model, "FirstFeature")
     while feature is not None:
@@ -37,29 +31,17 @@ def ribs(model):
 
 
 def volume(model):
-    """读取单实体零件的体积。
-
-    参数:
-        model: 必须恰有一个实体的零件文档。
-    返回:
-        体积，单位为立方毫米。
-    """
+    """Volume."""
     bodies = g(model, "GetBodies2", 0, False)
     assert len(bodies) == 1
     return float(g(bodies[0], "GetMassProperties", 1.)[3]) * 1e9
 
 
 def fixture(sw):
-    """新建用于隔离验证筋封装的直角支架。
-
-    参数:
-        sw: 已连接的可见 SolidWorks 实例。
-    返回:
-        包含基座和立板的零件文档。
-    """
+    """Fixture."""
     model = new_document(sw, "part")
-    for name, rectangle in [("基座", (0., 0., .080, .010)),
-                            ("立板", (0., .010, .010, .060))]:
+    for name, rectangle in [("Base", (0., 0., .080, .010)),
+                            ("Upright", (0., .010, .010, .060))]:
         with sketch(model, "Front Plane") as ref:
             sketch_corner_rectangle(model, *rectangle)
             fully_define_sketch(model)
@@ -71,15 +53,7 @@ def fixture(sw):
 
 
 def offset_plane(model, distance, name):
-    """创建相对前视基准面的偏置平面。
-
-    参数:
-        model: 目标零件文档。
-        distance: 偏置距离，单位为米。
-        name: 新基准面的名称。
-    返回:
-        新基准面的名称。
-    """
+    """Offset plane."""
     model.ClearSelection2(True)
     assert _select_first_candidate(model.Extension,
         _get_plane_name_candidates("Front Plane"), "PLANE")
@@ -96,16 +70,7 @@ def offset_plane(model, distance, name):
 
 
 def add_rib(model, *, plane="Front Plane", both=True, thickness=.006):
-    """通过真实草图选择路径创建测试筋。
-
-    参数:
-        model: 目标零件文档。
-        plane: 草图基准面的名称。
-        both: 是否采用双侧厚度。
-        thickness: 筋厚度，单位为米。
-    返回:
-        封装返回的新增特征；创建失败时为 None。
-    """
+    """Add rib."""
     with sketch(model, plane) as ref:
         manager = model.SketchManager
         old = manager.AddToDB
@@ -119,16 +84,7 @@ def add_rib(model, *, plane="Front Plane", both=True, thickness=.006):
 
 
 def inspect_rib(feature, both, thickness, plane_z=0.):
-    """回读筋定义和真实平面侧面并核对厚度。
-
-    参数:
-        feature: 待检查的原生筋特征。
-        both: 预期的双侧厚度标志。
-        thickness: 预期厚度，单位为米。
-        plane_z: 草图平面的位置，单位为米。
-    返回:
-        包含特征名称、厚度与侧面位置的证据字典。
-    """
+    """Inspect rib."""
     definition = g(feature, "GetDefinition")
     assert bool(g(definition, "IsTwoSided")) == both
     assert math.isclose(float(g(definition, "Thickness")), thickness, abs_tol=1e-9)
@@ -151,13 +107,7 @@ def inspect_rib(feature, both, thickness, plane_z=0.):
 
 
 def healthy(model):
-    """重建并核对模型无错误、警告或未知特征状态。
-
-    参数:
-        model: 待检查的零件文档。
-    返回:
-        无；不符合条件时触发断言。
-    """
+    """Healthy."""
     assert model.ForceRebuild3(False)
     health = collect_model_summary(model)
     assert not health["faulty_features"] and not health["warning_features"]
@@ -165,17 +115,10 @@ def healthy(model):
 
 
 def run(sw, output):
-    """执行单双侧、第二筋、持久化与失败路径原生回归。
-
-    参数:
-        sw: 本轮独占且没有打开文档的可见 SolidWorks 实例。
-        output: 尚不存在的输出目录。
-    返回:
-        原生检查报告；预览仍需人工目视复核。
-    """
+    """Run."""
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
-    assert g(sw, "GetFirstDocument") is None, "需空白会话，不关闭用户文档"
+    assert g(sw, "GetFirstDocument") is None, "Use an empty session. Leave user documents open"
     assert bool(g(sw, "Visible"))
     timer = time.perf_counter()
     report = {"status": "running", "environment": get_sw_version(sw), "cases": [],
@@ -183,7 +126,7 @@ def run(sw, output):
               "visual_review_required": True}
     try:
         for both, label in [(True, "two-sided"), (False, "one-sided")]:
-            print("验证 " + label, flush=True)
+            print("Verify " + label, flush=True)
             model = fixture(sw)
             before = volume(model)
             feature = add_rib(model, both=both)
@@ -202,7 +145,7 @@ def run(sw, output):
             assert inspect_rib(ribs(model)[0], both, .006) == {k: row[k] for k in row if k != "rib_volume_mm3"}
             if both:
                 old_name = str(ribs(model)[0].Name)
-                plane = offset_plane(model, .012, "第二筋平面")
+                plane = offset_plane(model, .012, "Second rib plane")
                 before_second = volume(model)
                 second = add_rib(model, plane=plane, thickness=.004)
                 assert second is not None and str(second.Name) != old_name
@@ -224,14 +167,14 @@ def run(sw, output):
             sw.CloseDoc(g(model, "GetTitle"))
             report["cases"].append({"case": label, "status": "pass", **row})
 
-        print("验证不相交筋的失败返回", flush=True)
+        print("Verify failure for a non-intersecting rib", flush=True)
         model = fixture(sw)
         assert add_rib(model) is not None
         before = volume(model)
         old_names = [str(f.Name) for f in ribs(model)]
-        plane = offset_plane(model, .100, "不相交筋平面")
+        plane = offset_plane(model, .100, "Detached rib plane")
         failed = add_rib(model, plane=plane)
-        assert failed is None, "不相交筋不得返回成功特征"
+        assert failed is None, "A detached rib must fail"
         assert [str(f.Name) for f in ribs(model)] == old_names
         assert math.isclose(volume(model), before, abs_tol=1e-4)
         assert save_document(model, str(output / "expected-failure.SLDPRT"))
@@ -255,8 +198,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     from scripts.sw_process import solidworks_processes
-    assert not args.output.exists(), "输出目录已存在，不覆盖既有证据"
-    assert solidworks_processes() == {}, "已有CAD进程；请在空白隔离会话执行"
+    assert not args.output.exists(), "Output already exists. Preserving evidence"
+    assert solidworks_processes() == {}, "Run in a separate empty CAD session"
     app, _, _ = connect_solidworks(version=args.version, wait_seconds=60,
                                     visible=True, return_metadata=True)
     run(app, args.output)

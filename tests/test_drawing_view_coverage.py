@@ -1,4 +1,4 @@
-"""任意正交视图子集与结构化剖视/局部视图的无 COM 契约测试。"""
+"""Check standard view subsets, section views and details without COM."""
 from __future__ import annotations
 
 from scripts.sw_drawing import (
@@ -16,7 +16,7 @@ def _spec(views, **overrides):
         "schemaVersion": "1.0",
         "sourceModel": "C:/cad/plate.sldprt",
         "documentType": "part",
-        "standard": "GB_T",
+        "standard": "ESKD",
         "projection": "first_angle",
         "paperSize": "A3",
         "modelSizeMm": [120, 80, 12],
@@ -65,7 +65,7 @@ def test_layout_places_bottom_left_and_isometric_per_projection():
     third_by_name = {item["name"]: item for item in third["views"]}
 
     assert set(first_by_name) == {"*Front", "*Left", "*Bottom", "*Isometric"}
-    # 第一角左视图在右侧、仰视图在上方；第三角相反。
+    # In first-angle projection, left appears on the right and bottom above. Third-angle projection reverses both.
     assert first_by_name["*Left"]["center"][0] > first_by_name["*Front"]["center"][0]
     assert first_by_name["*Bottom"]["center"][1] > first_by_name["*Front"]["center"][1]
     assert third_by_name["*Left"]["center"][0] < third_by_name["*Front"]["center"][0]
@@ -103,7 +103,7 @@ def test_gate_accepts_structured_sections_and_details_without_com_mutation():
 def test_gate_blocks_invalid_auxiliary_view_requests():
     class MustNotBeTouched:
         def __getattr__(self, name):
-            raise AssertionError(f"能力预检后不应访问 COM: {name}")
+            raise AssertionError(f"The preflight block must prevent COM access to {name}")
 
     payload = _spec(
         views={
@@ -127,7 +127,7 @@ def test_gate_blocks_invalid_auxiliary_view_requests():
 
 def test_gate_requires_front_and_rejects_view_options_beyond_position():
     no_front = validate_generic_drawing_generation(_spec(views={"top": {}}))
-    extra = validate_generic_drawing_generation(_spec(views={"front": {"name": "自定义"}}))
+    extra = validate_generic_drawing_generation(_spec(views={"front": {"name": "Custom"}}))
 
     assert any(item["code"] == "DRAWING_STANDARD_VIEW_SET_UNSUPPORTED" for item in no_front["issues"])
     assert any(item["code"] == "DRAWING_VIEW_OPTIONS_UNSUPPORTED" for item in extra["issues"])
@@ -160,7 +160,7 @@ def test_add_detail_view_uses_twelve_parameter_api():
 
 
 class _LocalizedView:
-    """@brief 模拟中文 SolidWorks 只接受本地化视图名时的返回值。"""
+    """Simulate a SOLIDWORKS installation that accepts only localized view names."""
 
     def __init__(self, name):
         self.Name = name
@@ -189,7 +189,7 @@ class _LocalizedView:
 def test_create_views_falls_back_to_localized_names():
     from scripts.sw_drawing import create_adaptive_standard_views
 
-    localized = {"*前视", "*上视", "*下视", "*左视", "*等轴测"}
+    localized = {"*\u524d\u89c6", "*\u4e0a\u89c6", "*\u4e0b\u89c6", "*\u5de6\u89c6", "*\u7b49\u8f74\u6d4b"}
 
     class Drawing:
         def __init__(self):
@@ -211,7 +211,7 @@ def test_create_views_falls_back_to_localized_names():
 
     assert result["status"] == "pass"
     assert result["view_count"] == 5
-    assert drawing.calls[:2] == ["*Front", "*前视"]
+    assert drawing.calls[:2] == ["*Front", "*\u524d\u89c6"]
     assert localized <= set(drawing.calls)
 
 
@@ -230,10 +230,10 @@ def test_sheet_mapping_keeps_named_auxiliary_orientations():
             return None
 
     mapping, _, method = _MODULE._map_standard_views_from_sheet_views([
-        View("v1", "*前视", (0.15, 0.13)),
-        View("v2", "*左视", (0.05, 0.13)),
-        View("v3", "*仰视", (0.15, 0.21)),
-        View("v4", "*等轴测", (0.30, 0.05)),
+        View("v1", "*\u524d\u89c6", (0.15, 0.13)),
+        View("v2", "*\u5de6\u89c6", (0.05, 0.13)),
+        View("v3", "*\u4ef0\u89c6", (0.15, 0.21)),
+        View("v4", "*\u7b49\u8f74\u6d4b", (0.30, 0.05)),
     ])
 
     assert set(mapping) == {"front", "left", "bottom", "isometric"}

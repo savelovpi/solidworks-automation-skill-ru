@@ -1,4 +1,4 @@
-"""@brief MCP 只读产物适配：复用 Artifact Ledger，使用不透明 ID 与目录边界。"""
+"""@brief Read-only MCP artifact adapter using Artifact Ledger, opaque IDs, and directory boundaries."""
 import hashlib
 import json
 import mimetypes
@@ -6,27 +6,48 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-from apps.desktop.cad_workbench.artifact_ledger import ledger_path_for, write_artifact_ledger
+from workspace import check_path
+
+
+def ledger_path_for(directory, run):
+    return check_path(Path(directory) / (run + ".ledger.json"), write=True)
+
+
+def record_outputs(directory, run, paths):
+    target = ledger_path_for(directory, run)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    records = []
+    for path in paths:
+        digest = hashlib.sha256()
+        with check_path(path).open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+            records.append(dict(path=str(path), sizeBytes=stream.tell(), sha256=digest.hexdigest()))
+    ledger = {"artifacts": records}
+    with target.open("x", encoding="utf-8") as file:
+        json.dump(ledger, file)
+    return ledger
+
 
 _ID = re.compile(r"^(mcp-[0-9a-f]{32})-([0-9]{1,5})$")
 MAX_INLINE = 8 * 1024 * 1024
 
 
 class ArtifactAccess:
-    """@brief 产物 ID 关联既有交付事实；不建立第二份文件账本。"""
+    """@brief Associate artifact IDs with existing delivery facts; do not create a second file ledger."""
     def __init__(self, root, queue_dir):
         self.root = Path(root).expanduser().resolve()
-        self.queue_dir = Path(queue_dir).expanduser().resolve()
+        self.queue_dir = Path(queue_dir)
 
     def _inside(self, path):
-        """@brief 拒绝绝对路径、链接或 ledger 内容造成的越界读取。"""
-        resolved = Path(path).expanduser().resolve()
+        """@brief Reject out-of-bounds reads through absolute paths, links, or ledger contents."""
+        resolved = check_path(path)
         if not resolved.is_relative_to(self.root) or not resolved.is_file():
-            raise ValueError("产物不在允许的输出目录或文件不存在")
+            raise ValueError("File missing or outside the output directory")
         return resolved
 
     def publish(self, payload):
-        """@brief 仅从明确输出字段登记现有文件，不读取输入文档或任意字符串。"""
+        """@brief Register existing files only from explicit output fields; never read input documents or arbitrary strings."""
         candidates = []
         def walk(value, output=False):
             if isinstance(value, dict):
@@ -54,8 +75,7 @@ class ArtifactAccess:
         if not paths:
             return []
         run = "mcp-" + uuid4().hex
-        ledger = write_artifact_ledger(self.queue_dir, {"id": run, "runId": run, "kind": "mcp_tool", "executor": "mcp"},
-            {"outputs": [{"path": str(path)} for path in paths]})
+        ledger = record_outputs(self.queue_dir, run, paths)
         refs = []
         for index, item in enumerate(ledger["artifacts"]):
             artifact_id = f"{run}-{index}"
@@ -65,18 +85,18 @@ class ArtifactAccess:
         return refs
 
     def read(self, artifact_id, offset=0, max_bytes=MAX_INLINE):
-        """@brief 有界读取并核对内容 hash；客户端不能用 path 参数读取任意文件。"""
+        """@brief Bound reads and verify content hashes; clients cannot read arbitrary files via path arguments."""
         match = _ID.fullmatch(str(artifact_id))
         if not match or offset < 0 or not 1 <= max_bytes <= MAX_INLINE:
-            raise ValueError("产物 ID 或读取范围无效")
+            raise ValueError("Invalid artifact ID or byte range")
         ledger = json.loads(ledger_path_for(self.queue_dir, match[1]).read_text(encoding="utf-8"))
         items = ledger["artifacts"]
         index = int(match[2])
         if index >= len(items):
-            raise ValueError("产物 ID 不存在")
+            raise ValueError("Unknown artifact ID")
         record = items[index]
         path = self._inside(record["path"])
-        # 用同一只读文件句柄计算 hash 和读取块，避免验证后另开文件的路径竞态。
+        # Hash and read through the same read-only handle to avoid reopening a raced path after validation.
         with path.open("rb") as stream:
             digest = hashlib.sha256()
             size = 0
@@ -84,9 +104,9 @@ class ArtifactAccess:
                 size += len(chunk)
                 digest.update(chunk)
             if digest.hexdigest() != record["sha256"] or size != record["sizeBytes"]:
-                raise ValueError("产物内容已变化，请重新执行交付复核")
+                raise ValueError("Artifact content changed. Review the delivery again.")
             if offset > size:
-                raise ValueError("读取偏移超过文件大小")
+                raise ValueError("Offset exceeds file size")
             stream.seek(offset)
             data = stream.read(max_bytes)
         return path, data, {"sha256": record["sha256"], "total_bytes": size, "offset": offset,

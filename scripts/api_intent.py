@@ -1,36 +1,33 @@
-"""从自然语言识别少量可追溯的 SolidWorks API 查证候选。"""
+"""Identify specific SOLIDWORKS API lookup candidates in natural language."""
 from __future__ import annotations
 
 import re
 
 API_REFERENCE_PATTERN = re.compile(r"(?<![A-Za-z0-9_])(I[A-Za-z][A-Za-z0-9_]{1,126}|sw[A-Za-z0-9_]{1,124}_e)\s*(?:::|\.)\s*([A-Za-z][A-Za-z0-9_]{0,127})(?![A-Za-z0-9_])")
 SW_YEAR_PATTERN = re.compile(r"(?<![A-Za-z0-9])(?:solidworks|sw)\s*(20\d{2})(?![0-9])", re.IGNORECASE)
-VERSION_YEAR_PATTERN = re.compile(r"(?<!\d)(20\d{2})\s*(?:版|版本)(?!\d)")
+VERSION_YEAR_PATTERN = re.compile(r"\bversion\s+(20\d{2})\b", re.I)
 
-# 候选来自本项目已封装的 API；候选不代表 Agent 必须使用该方法。
 _INTENTS = (
-    (r"(?:圆孔|圆形孔|(?:绘制|画|创建|生成|建立)[^，。；;\n]{0,8}圆(?:形|圈|草图)?|\b(?:draw|create|sketch)\s+(?:a\s+)?circle\b)",
-     "ISketchManager", "CreateCircleByRadius"),
-    (r"(?:(?:绘制|画|创建|生成|建立)[^，。；;\n]{0,8}(?:矩形|长方形)|矩形草图|\b(?:draw|create|sketch)\s+(?:a\s+)?rectangle\b)",
-     "ISketchManager", "CreateCenterRectangle"),
-    (r"(?:拉伸|凸台拉伸|\bextrud(?:e|ed|ing|sion)\b)", "IFeatureManager", "FeatureExtrusion3"),
-    (r"(?:切除|挖孔|钻孔|\b(?:cut|drill)\b)", "IFeatureManager", "FeatureCut4"),
-    (r"(?:圆角|倒圆|\bfillet\b)", "IFeatureManager", "FeatureFillet"),
-    (r"(?:装配配合|添加配合|创建配合|同心配合|重合配合|\b(?:assembly mate|add mate)\b)", "IAssemblyDoc", "AddMate5"),
-    (r"(?:质量属性|计算质量|测量质量|计算重量|\bmass properties\b)", "IModelDocExtension", "CreateMassProperty"),
-    (r"(?:创建工程图视图|插入工程图视图|生成工程图视图|\bdrawing view\b)", "IDrawingDoc", "CreateDrawViewFromModelView3"),
-    (r"(?:打开零件|打开装配|打开模型|打开文档|\bopen (?:the )?(?:model|document|part|assembly)\b)", "ISldWorks", "OpenDoc6"),
-    (r"(?:保存模型|保存零件|保存装配|保存文档|\bsave (?:the )?(?:model|document|part)\b)", "IModelDoc2", "Save3"),
+    (r"\b(?:circle|circular sketch)\b", "ISketchManager", "CreateCircleByRadius"),
+    (r"\brectangle\b", "ISketchManager", "CreateCenterRectangle"),
+    (r"\bextrus(?:e|ion)|\bextrud(?:e|ed|ing)\b", "IFeatureManager", "FeatureExtrusion3"),
+    (r"\b(?:cut|drill)\b", "IFeatureManager", "FeatureCut4"),
+    (r"\bfillet\b", "IFeatureManager", "FeatureFillet"),
+    (r"\b(?:assembly mate|add mate)\b", "IAssemblyDoc", "AddMate5"),
+    (r"\bmass properties\b", "IModelDocExtension", "CreateMassProperty"),
+    (r"\bdrawing view\b", "IDrawingDoc", "CreateDrawViewFromModelView3"),
+    (r"\bopen (?:the )?(?:model|document|part|assembly)\b", "ISldWorks", "OpenDoc6"),
+    (r"\bsave (?:the )?(?:model|document|part)\b", "IModelDoc2", "Save3"),
 )
-_NEGATION = re.compile(r"(?:不要|无需|不需要|不必|禁止|避免|不进行|do not|don't|without)\s*$", re.IGNORECASE)
+_NEGATION = re.compile(r"(?:do not|don't|without|avoid|never)\s*(?:(?:draw|create|sketch)\s+(?:a\s+)?)?$", re.I)
 
 
 def natural_language_candidates(query: str) -> list[tuple[str, str]]:
-    """返回按首次出现位置排序的候选；明显的否定表达不触发。"""
+    """Return candidates in order of occurrence and skip clearly negated requests."""
     found: list[tuple[int, str, str]] = []
     for pattern, interface, member in _INTENTS:
         for match in re.finditer(pattern, query[:10000], re.IGNORECASE):
-            prefix = query[max(0, match.start() - 12):match.start()]
+            prefix = query[max(0, match.start() - 32):match.start()]
             if _NEGATION.search(prefix):
                 continue
             found.append((match.start(), interface, member))
@@ -40,7 +37,7 @@ def natural_language_candidates(query: str) -> list[tuple[str, str]]:
 
 
 def task_candidates(query: str, limit: int = 2) -> tuple[list[tuple[str, str]], set[tuple[str, str]]]:
-    """显式引用优先，消除大小写重复后再加入自然语言候选。"""
+    """Merge explicit references before inferred candidates, ignoring duplicates by case."""
     references: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for interface, member in API_REFERENCE_PATTERN.findall(query[:10000]):

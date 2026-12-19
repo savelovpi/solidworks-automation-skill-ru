@@ -1,4 +1,7 @@
 interface:
-  display_name: "SolidWorks 螺纹孔"
-  short_description: "生成可审查的攻丝底孔与螺纹孔模型"
-  default_prompt: "Use $solidworks-threaded-holes to create an M6x1 blind threaded hole in a SolidWorks part."
+  display_name: "SOLIDWORKS Threaded Holes"
+  short_description: "Plan and check metric internal threads"
+  default_prompt: "Use $solidworks-threaded-holes to review an M6 x 1 blind tapped hole and distinguish the pilot depth from the thread depth."
+
+policy:
+  allow_implicit_invocation: false

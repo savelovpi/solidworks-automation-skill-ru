@@ -1,4 +1,4 @@
-"""模拟审批与持锁执行：不启动或修改真实 SolidWorks。"""
+"""Simulate approvals and locked operations using fake documents."""
 import asyncio
 import json
 import os
@@ -20,10 +20,15 @@ from document_identity import DocumentIdentity, bind_document  # noqa: E402
 
 
 def _fixture(tmp_path, monkeypatch):
+    monkeypatch.setenv("SW_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.delenv("SW_LIBRARY_ROOTS", raising=False)
     selected = {"path": str(tmp_path / "approved.SLDPRT"), "pid": 314}
     changed = []
 
     class Document:
+        def IsOpenedReadOnly(self):
+            return selected.get("readonly", False)
+
         def GetPathName(self):
             return selected["path"]
 
@@ -60,7 +65,7 @@ def _call(gate, target):
 
 def test_approval_and_locked_execution_are_bound_to_same_document(tmp_path, monkeypatch):
     gate, target, selected, changed = _fixture(tmp_path, monkeypatch)
-    with pytest.raises(ToolError, match="需要人工批准"):
+    with pytest.raises(ToolError, match="Human approval required"):
         _call(gate, target)
     request = gate.ledger.pending()[0]
     displayed = json.loads(request["summary"])
@@ -68,16 +73,14 @@ def test_approval_and_locked_execution_are_bound_to_same_document(tmp_path, monk
     assert Path(displayed["document_target"]["path"]) == Path(target["path"])
     gate.ledger.approve(request["id"], expected_record=request)
 
-    # 用户在批准后切换了活动文档：执行前必须拒绝，不能调用写操作。
     selected["path"] = str(tmp_path / "other.SLDPRT")
     result = json.loads(_call(gate, target))
     assert result["status"] == "error"
-    assert "活动文档" in result["message"]
+    assert "Active document" in result["message"]
     assert changed == []
 
-    # 重新发起并批准后，仅目标文档一致的调用可以执行。
     selected["path"] = target["path"]
-    with pytest.raises(ToolError, match="需要人工批准"):
+    with pytest.raises(ToolError, match="Human approval required"):
         _call(gate, target)
     request = gate.ledger.pending()[0]
     gate.ledger.approve(request["id"], expected_record=request)
@@ -92,7 +95,7 @@ def test_different_document_or_process_does_not_reuse_approval(tmp_path, monkeyp
     request = gate.ledger.pending()[0]
     gate.ledger.approve(request["id"], expected_record=request)
     for other in ({**target, "process_id": 315}, {**target, "path": str(tmp_path / "other.SLDPRT")}):
-        with pytest.raises(ToolError, match="需要人工批准"):
+        with pytest.raises(ToolError, match="Human approval required"):
             _call(gate, other)
     assert changed == []
 
@@ -106,9 +109,9 @@ def test_closed_active_document_does_not_fall_back_to_stale_model(tmp_path, monk
         server._active_model_required()
 
 
-def test_task_mode_honors_an_explicit_document_target_without_prompt(tmp_path, monkeypatch):
+def test_off_mode_honors_an_explicit_document_target_without_prompt(tmp_path, monkeypatch):
     strict_gate, target, selected, changed = _fixture(tmp_path, monkeypatch)
-    gate = ToolGate(strict_gate._manager, approval_mode="task", ledger=strict_gate.ledger)
+    gate = ToolGate(strict_gate._manager, approval_mode="off", ledger=strict_gate.ledger)
     selected["path"] = str(tmp_path / "other.SLDPRT")
     result = json.loads(_call(gate, target))
     assert result["status"] == "error"
@@ -119,10 +122,16 @@ def test_task_mode_honors_an_explicit_document_target_without_prompt(tmp_path, m
 
 
 def _fixture_stdio_server():
-    """为协议集成测试替换内存工具，无真实 SolidWorks 或文件写操作。"""
+    """All automation tools in this fixture are local stubs."""
     class Document:
+        def IsOpenedReadOnly(self):
+            return False
+
         def GetPathName(self):
             return os.environ["TEST_DOCUMENT_PATH"]
+
+        def GetTitle(self):
+            return "Part1"
 
     class Application:
         ActiveDoc = Document()
@@ -140,6 +149,8 @@ def _fixture_stdio_server():
 
     @server.mcp.tool(name="solidworks_create_basic_part")
     def create(params: dict) -> str:
+        import workspace
+        workspace.remember_new_document(314, "Part1")
         return json.dumps({"status": "ok", "step": "create"})
 
     @server.mcp.tool(name="solidworks_sketch_and_extrude")
@@ -162,7 +173,7 @@ def _fixture_stdio_server():
 def test_stdio_gateway_binds_approval_to_document_and_executes_mock(tmp_path):
     doc = str(tmp_path / "part.SLDPRT")
     ledger_dir = tmp_path / "ledger"
-    env = {**os.environ, "SW_MCP_DISCOVERY": "search", "SW_MCP_APPROVAL": "server",
+    env = {**os.environ, "SW_PROJECT_ROOT": str(tmp_path), "SW_LIBRARY_ROOTS": "", "SW_MCP_DISCOVERY": "search", "SW_MCP_APPROVAL": "server",
            "SW_MCP_APPROVAL_DIR": str(ledger_dir), "TEST_DOCUMENT_PATH": doc}
     params = StdioServerParameters(command=sys.executable, args=[str(Path(__file__).resolve()), "--fixture"],
                                    cwd=str(ROOT), env=env)
@@ -174,7 +185,7 @@ def test_stdio_gateway_binds_approval_to_document_and_executes_mock(tmp_path):
                 args = {"name": "solidworks_save_document", "arguments": {"params": {}},
                         "document_target": {"process_id": 314, "path": doc}}
                 blocked = await session.call_tool("sw_call_tool", args)
-                assert blocked.isError and "需要人工批准" in blocked.content[0].text
+                assert blocked.isError and "Human approval required" in blocked.content[0].text
                 ledger = ApprovalLedger(ledger_dir)
                 request = ledger.pending()[0]
                 ledger.approve(request["id"], expected_record=request)
@@ -186,10 +197,9 @@ def test_stdio_gateway_binds_approval_to_document_and_executes_mock(tmp_path):
 
 
 def test_stdio_default_task_mode_executes_without_per_tool_prompt(tmp_path):
-    # 模拟未保存文档，验证创建、编辑、保存的多步任务不会要求 PID/路径或重复审批。
     doc = ""
     ledger_dir = tmp_path / "ledger"
-    env = {**os.environ, "SW_MCP_DISCOVERY": "search", "SW_MCP_APPROVAL": "auto",
+    env = {**os.environ, "SW_PROJECT_ROOT": str(tmp_path), "SW_LIBRARY_ROOTS": "", "SW_MCP_DISCOVERY": "search", "SW_MCP_APPROVAL": "auto",
            "SW_MCP_APPROVAL_DIR": str(ledger_dir), "TEST_DOCUMENT_PATH": doc}
     params = StdioServerParameters(command=sys.executable, args=[str(Path(__file__).resolve()), "--fixture"],
                                    cwd=str(ROOT), env=env)
@@ -200,7 +210,9 @@ def test_stdio_default_task_mode_executes_without_per_tool_prompt(tmp_path):
                 await session.initialize()
                 for name in ("solidworks_create_basic_part", "solidworks_sketch_and_extrude", "solidworks_save_document"):
                     result = await session.call_tool("sw_call_tool", {
-                        "name": name, "arguments": {"params": {}}
+                        "name": name, "arguments": {"params": (
+                            {"path": str(tmp_path / "new.sldprt")} if name == "solidworks_save_document" else {}
+                        )}
                     })
                     assert not result.isError
                     assert json.loads(result.content[0].text)["status"] == "ok"
@@ -211,3 +223,12 @@ def test_stdio_default_task_mode_executes_without_per_tool_prompt(tmp_path):
 
 if __name__ == "__main__" and "--fixture" in sys.argv:
     _fixture_stdio_server()
+
+
+def test_pdm_read_only_status_is_enforced_with_prompts_off(tmp_path, monkeypatch):
+    gate, target, selected, changed = _fixture(tmp_path, monkeypatch)
+    gate.approval_mode = "off"
+    selected["readonly"] = True
+    result = json.loads(_call(gate, target))
+    assert result["status"] == "error" and "read-only" in result["message"]
+    assert not changed

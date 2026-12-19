@@ -1,7 +1,7 @@
 name: solidworks-vibecad
-title: SolidWorks VibeCAD
+title: SOLIDWORKS VibeCAD
 status: experimental
-summary: 自然语言机械设计需求到 SolidWorks 参数化设计计划、制造规则检查、执行摘要和审查门禁。
+summary: "Turn an English SOLIDWORKS motor mount brief into a reviewable, offline plan. Use for proposed plate dimensions, hole patterns, edge finishes, assumptions and a modeling checklist."
 entrypoint: SKILL.md
 scripts:
   - scripts/plan_from_brief.py
@@ -20,3 +20,6 @@ depends_on:
   - solidworks-automation
   - solidworks-fillet-chamfer-cnc
   - solidworks-threaded-holes
+
+references:
+  - references/vibecad-roadmap.md

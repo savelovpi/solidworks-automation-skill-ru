@@ -1,8 +1,7 @@
 interface:
-  display_name: "SolidWorks Automation"
-  short_description: "Automate SolidWorks CAD with Python COM"
-  default_prompt: "Use $solidworks-automation to create, edit, export, or troubleshoot SolidWorks CAD models with Python automation."
+  display_name: "SOLIDWORKS Automation"
+  short_description: "Model, review and export with local SOLIDWORKS"
+  default_prompt: "Use $solidworks-automation to review my SOLIDWORKS task and verify the intended document before changing it."
 
 policy:
-  allow_implicit_invocation: true
-
+  allow_implicit_invocation: false

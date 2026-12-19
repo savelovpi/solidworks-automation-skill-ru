@@ -1,4 +1,4 @@
-"""工程图结构复核无 COM 测试。"""
+"""Check drawing structure without COM."""
 from pathlib import Path
 
 import pytest
@@ -20,7 +20,7 @@ from scripts.sw_review import review_drawing_layout
 
 
 class TypedPositionView:
-    """@brief 模拟 COM setter 解封 SAFEARRAY，而 getter 返回坐标序列。"""
+    """Simulate a COM setter that unpacks a SAFEARRAY and a getter that returns coordinates."""
     @property
     def Position(self):
         return getattr(self, "_position", None)
@@ -91,7 +91,7 @@ def test_standard_view_mapping_accepts_both_projection_sides(sign):
             self.Name, self.Position, self.base = name, position, base
 
         def GetOrientationName(self):
-            return "*前视" if self.Name == "front" else ""
+            return "*Front" if self.Name == "front" else ""
 
         def GetBaseView(self):
             return self.base
@@ -105,7 +105,7 @@ def test_standard_view_mapping_accepts_both_projection_sides(sign):
 
 
 def test_auto_arrange_dimensions_calls_official_api_per_view():
-    """@brief 每个视图至少两个尺寸时应调用官方 AutoArrange 枚举。"""
+    """Use AutoArrange for views containing at least two dimensions."""
     class Annotation:
         def __init__(self):
             self.selected = False
@@ -179,7 +179,7 @@ def test_inspect_drawing_structure_reports_views_dimensions_and_template():
 
 
 def test_inspect_drawing_structure_reads_real_bom_type_cells_and_configuration():
-    """@brief BOM 证据必须包含官方表类型、数据行和引用配置。"""
+    """Verify the native BOM table type, data rows and referenced configuration."""
     class BomFeature:
         Configuration = "Default"
 
@@ -187,14 +187,14 @@ def test_inspect_drawing_structure_reads_real_bom_type_cells_and_configuration()
         Type = 2
         RowCount = 2
         ColumnCount = 3
-        Title = "材料明细表"
+        Title = "Bill of Materials"
 
         def __init__(self):
             self.BomFeature = BomFeature()
 
         def DisplayedText2(self, row, column, include_hidden):
             assert include_hidden is False
-            return (("序号", "零件号", "数量"), ("1", "PLATE-01", "2"))[row][column]
+            return (("Item", "Part number", "Quantity"), ("1", "PLATE-01", "2"))[row][column]
 
         def GetAnnotation(self):
             return None
@@ -220,7 +220,7 @@ def test_inspect_drawing_structure_reads_real_bom_type_cells_and_configuration()
 
 
 def test_inspect_drawing_structure_maps_blank_projected_orientations_semantically():
-    """@brief SW2026 投影视图方向名为空时，按基准关系与位置回读 front/top/right。"""
+    """Infer unnamed projected views in SOLIDWORKS 2026 from their parent view and position."""
     class View:
         ScaleRatio = (1.0, 1.0)
 
@@ -250,9 +250,9 @@ def test_inspect_drawing_structure_maps_blank_projected_orientations_semanticall
         def GetTableAnnotations(self):
             return []
 
-    front = View("工程图视图1", "*前视", (0.15, 0.13))
-    top = View("工程图视图2", "", (0.15, 0.22), front)
-    right = View("工程图视图3", "", (0.26, 0.13), front)
+    front = View("Drawing View1", "*Front", (0.15, 0.13))
+    top = View("Drawing View2", "", (0.15, 0.22), front)
+    right = View("Drawing View3", "", (0.26, 0.13), front)
 
     class Sheet(FakeSheet):
         def GetViews(self):
@@ -265,14 +265,14 @@ def test_inspect_drawing_structure_maps_blank_projected_orientations_semanticall
     result = inspect_drawing_structure(Drawing())
 
     assert {item["name"]: item["semantic_view"] for item in result["views"]} == {
-        "工程图视图1": "front",
-        "工程图视图2": "top",
-        "工程图视图3": "right",
+        "Drawing View1": "front",
+        "Drawing View2": "top",
+        "Drawing View3": "right",
     }
 
 
 def test_inspect_drawing_structure_reads_professional_annotation_entities():
-    """@brief 专业标注必须由 IView/IDisplayDimension 实体回读，不能由普通注释推断。"""
+    """Read native annotations through IView and IDisplayDimension. Plain notes are insufficient."""
     class AnnotationEntity:
         def __init__(self, texts=()):
             self.texts = list(texts)
@@ -381,7 +381,7 @@ def test_inspect_drawing_structure_reads_professional_annotation_entities():
 
 
 def test_inspect_drawing_structure_traverses_annotation_center_marks():
-    """@brief 注解型中心标记必须通过 GetFirstCenterMark2/GetNext 回读。"""
+    """Read annotation center marks through GetFirstCenterMark2 and GetNext."""
     class CenterMark:
         Size = 0.004
         ShowLines = True
@@ -417,7 +417,7 @@ def test_inspect_drawing_structure_traverses_annotation_center_marks():
 
 
 def test_auto_insert_center_marks_uses_verified_enum_and_entity_readback():
-    """@brief API 参数必须与已确认枚举一致，成功状态必须来自实体数量回读。"""
+    """Check native enumeration values and count the created entities to verify success."""
     class CenterMark:
         def __init__(self, next_mark=None):
             self.next_mark = next_mark
@@ -489,7 +489,7 @@ def test_auto_insert_center_marks_uses_verified_enum_and_entity_readback():
 
 
 def test_auto_insert_center_marks_rejects_api_success_without_entity_readback():
-    """@brief COM 返回 True 但无中心标记实体时必须失败，避免假成功。"""
+    """Reject a successful COM return value when there are no center marks."""
     class View:
         Name = "Front"
         Type = 7
@@ -532,7 +532,7 @@ def test_auto_insert_center_marks_rejects_api_success_without_entity_readback():
 
 
 def test_auto_insert_center_marks_explains_unsaved_drawing_false_positive():
-    """@brief 未保存工程图出现 True/零实体时应给出可重试的首次保存提示码。"""
+    """Suggest saving an unsaved drawing before retrying if COM succeeds without creating any entities."""
     class View:
         Name = "Front"
         Type = 7
@@ -586,7 +586,7 @@ def test_inspect_drawing_structure_blocks_empty_drawing():
 
 
 def test_insert_dimensions_prefers_document_api():
-    """@brief SW2024 动态代理把尺寸接口放在文档对象时仍可调用。"""
+    """Support SOLIDWORKS 2024 dynamic proxies exposing dimension methods on the document."""
     class Document:
         Extension = object()
 
@@ -598,7 +598,7 @@ def test_insert_dimensions_prefers_document_api():
 
 
 def test_insert_dimensions_prefers_sw2024_array_api():
-    """@brief SW2024 InsertModelAnnotations4 返回实际注释数组时优先使用它。"""
+    """Prefer the annotation array returned by InsertModelAnnotations4 in SOLIDWORKS 2024."""
     class Document:
         Extension = object()
 
@@ -607,52 +607,79 @@ def test_insert_dimensions_prefers_sw2024_array_api():
             return [object()]
 
     result = insert_dimensions(Document())
-    assert isinstance(result, list) and len(result) == 1  # 返回实际注释数组
+    assert isinstance(result, list) and len(result) == 1  # Use the actual annotation array.
 
 
 def test_insert_dimensions_returns_false_when_both_com_surfaces_are_missing():
-    """@brief 缺少尺寸接口时返回可审计失败，不抛出未处理异常。"""
+    """Report a missing dimension interface as a structured failure."""
     class Document:
         Extension = object()
 
     assert insert_dimensions(Document()) is False
 
 
-def test_select_drawing_template_requires_existing_a3_gbt_candidate(tmp_path):
-    """@brief A3 选择不得把不存在或非国标命名模板当作通过。"""
-    generic = tmp_path / "A3-generic.slddrt"
-    gbt = tmp_path / "A3-GB-T-title-block.slddrt"
-    generic.write_text("generic", encoding="utf-8")
-    gbt.write_text("gbt", encoding="utf-8")
+def _configure_sheet(tmp_path, monkeypatch, template, standard="ESKD", paper_size="A3"):
+    import json
+    drawing = tmp_path / "Drawing.drwdot"
+    drawing.touch()
+    config = tmp_path / "profile.json"
+    config.write_text(json.dumps({standard: {"drawing": drawing.name, "sheets": {paper_size: str(template)}}}), encoding="utf-8")
+    monkeypatch.setenv("SW_TEMPLATE_CONFIG", str(config))
+    monkeypatch.setenv("SW_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.delenv("SW_LIBRARY_ROOTS", raising=False)
+    return config
 
-    result = select_drawing_template([generic, gbt, tmp_path / "A3-GB-T-missing.slddrt"])
 
+def test_select_drawing_template_uses_only_configured_profile(tmp_path, monkeypatch):
+    sheet = tmp_path / "custom.slddrt"
+    sheet.touch()
+    _configure_sheet(tmp_path, monkeypatch, sheet)
+    result = select_drawing_template()
     assert result["status"] == "pass"
-    assert result["selected"] == str(gbt.resolve())
-    assert result["gbt_content_verified"] is False
+    assert result["selected"] == str(sheet.resolve())
+    assert result["content_verified"] is False
     assert result["manual_review_required"] is True
+    assert select_drawing_template([sheet])["status"] == "blocked"
+    assert select_drawing_template(standard="ISO")["status"] == "blocked"
+    assert select_drawing_template(paper_size="A4")["status"] == "blocked"
+    assert select_drawing_template(bom=True)["error_code"] == "DRAWING_BOM_TEMPLATE_MISSING"
+    sheet.unlink()
+    assert select_drawing_template()["status"] == "blocked"
 
 
-def test_select_drawing_template_prefers_simplified_chinese_gbt_candidate(tmp_path):
-    """@brief 同版式模板并存时应优先中文简体 GB/T 候选。"""
-    english_dir = tmp_path / "english" / "sheetformat"
-    chinese_dir = tmp_path / "Chinese-Simplified" / "sheetformat"
-    english_dir.mkdir(parents=True)
-    chinese_dir.mkdir(parents=True)
-    english = english_dir / "a3 - gb.slddrt"
-    chinese = chinese_dir / "a3 - gb.slddrt"
-    english.write_text("english", encoding="utf-8")
-    chinese.write_text("chinese", encoding="utf-8")
+def test_configured_library_does_not_grant_unrelated_access(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    library = tmp_path / "library"
+    project.mkdir()
+    library.mkdir()
+    sheet = library / "layout.slddrt"
+    sheet.touch()
+    _configure_sheet(project, monkeypatch, sheet)
+    assert select_drawing_template()["status"] == "blocked"
+    monkeypatch.setenv("SW_LIBRARY_ROOTS", str(library))
+    assert select_drawing_template()["selected"] == str(sheet.resolve())
 
-    result = select_drawing_template([english, chinese])
 
-    assert result["status"] == "pass"
-    assert result["selected"] == str(chinese.resolve())
-    assert next(item for item in result["candidates"] if item["path"] == str(chinese.resolve()))["localized_candidate"] is True
+def test_duplicate_or_nonlocal_paths_are_blocked(tmp_path, monkeypatch):
+    config = _configure_sheet(tmp_path, monkeypatch, "//network/folder/A3.slddrt")
+    assert select_drawing_template()["status"] == "blocked"
+    config.write_text('{"ESKD": {}, "ESKD": {}}', encoding="utf-8")
+    assert "Duplicate" in select_drawing_template()["message"]
+
+
+def test_sheet_profile_and_paper_codes():
+    from scripts.sw_drawing import drawing_paper_sizes
+    assert [drawing_paper_sizes("ESKD")[f"A{n}"]["code"] for n in range(5)] == [11, 10, 9, 8, 7]
+    assert drawing_paper_sizes("ISO")["A4"]["code"] == 6
+    eskd = plan_standard_view_layout((0.1, 0.05, 0.03), paper_size="A4")
+    assert eskd["sheet"] == {"width_m": 0.210, "height_m": 0.297}
+    assert eskd["projection"] == "first_angle"
+    iso = plan_standard_view_layout((0.1, 0.05, 0.03), paper_size="A4", standard="ISO")
+    assert iso["sheet"] == {"width_m": 0.297, "height_m": 0.210}
 
 
 def test_a3_layout_keeps_three_views_above_title_block():
-    """@brief A3 自适应布局必须保持三视图分离且不侵入底部标题栏。"""
+    """Keep three views separate on A3 and clear of the lower title block."""
     layout = plan_standard_view_layout((0.160, 0.080, 0.050), paper_size="A3")
     report = review_drawing_layout({
         "views": [{"name": item["name"], "box": item["box"]} for item in layout["views"]],
@@ -667,7 +694,7 @@ def test_a3_layout_keeps_three_views_above_title_block():
 
 
 def test_layout_uses_dynamic_scale_for_oversized_model():
-    """@brief 超大模型必须继续缩小比例，不能以最小预设比例越界。"""
+    """Reduce the scale for large models below the smallest preset when needed."""
     layout = plan_standard_view_layout((100.0, 50.0, 20.0), paper_size="A3")
 
     assert layout["scale"] < 0.01
@@ -676,7 +703,7 @@ def test_layout_uses_dynamic_scale_for_oversized_model():
 
 
 def test_create_adaptive_views_uses_planned_positions_and_scale():
-    """@brief COM 封装必须逐个创建视图并应用相同比例。"""
+    """Create each view separately through COM and apply a common scale."""
     class View(TypedPositionView):
         ScaleRatio = None
 
@@ -724,7 +751,7 @@ def test_view_scale_is_detached_from_automatic_sheet_scale_before_setting():
 
 
 def test_create_adaptive_views_falls_back_to_native_third_angle_and_maps_orientation():
-    """@brief 单视图 API 静默失败时必须按真实方向映射原生三视图。"""
+    """Map native standard views by orientation when the single-view API fails silently."""
     class View(TypedPositionView):
         def __init__(self, orientation):
             self.orientation = orientation
@@ -763,7 +790,7 @@ def test_create_adaptive_views_falls_back_to_native_third_angle_and_maps_orienta
             return True
 
     drawing = Drawing()
-    layout = plan_standard_view_layout((0.1, 0.05, 0.03))
+    layout = plan_standard_view_layout((0.1, 0.05, 0.03), standard="ISO", projection="third_angle")
     result = create_adaptive_standard_views(drawing, "part.sldprt", layout)
 
     assert result["status"] == "pass"
@@ -777,7 +804,7 @@ def test_create_adaptive_views_falls_back_to_native_third_angle_and_maps_orienta
 
 
 def test_create_adaptive_first_angle_views_repositions_native_third_angle_fallback():
-    """@brief SW 缺少第一角 API 时仍按第一角 DrawingSpec 回读并重排三视图。"""
+    """Rearrange standard views for first-angle projection even when the first-angle API is unavailable."""
 
     class View(TypedPositionView):
         def __init__(self, orientation):
@@ -831,7 +858,7 @@ def test_create_adaptive_first_angle_views_repositions_native_third_angle_fallba
 
 
 def test_create_adaptive_views_refines_spacing_from_native_outlines():
-    """@brief 实际投影包围盒大于模型估算时，必须二次排布并消除视图重叠。"""
+    """Adjust the layout if projected view bounds exceed model estimates and cause overlaps."""
 
     class View(TypedPositionView):
         def __init__(self, orientation, width, height):
@@ -890,22 +917,24 @@ def test_create_adaptive_views_refines_spacing_from_native_outlines():
     assert right[2] + layout["gap_m"] <= front[0] + 1e-9
 
 
-def test_add_a3_sheet_blocks_without_gbt_template(tmp_path):
-    """@brief 严格国标模式缺模板时不得调用 NewSheet4。"""
+def test_add_a3_sheet_blocks_without_template(tmp_path, monkeypatch):
+    """Do not call NewSheet4 without a configured sheet format."""
     class Drawing:
         def NewSheet4(self, *_args):
-            raise AssertionError("缺少模板时不得创建工程图页")
+            raise AssertionError("Cannot create a drawing sheet without a template.")
 
-    result = add_a3_sheet(Drawing(), [Path(tmp_path / "A3-generic.slddrt")])
+    monkeypatch.delenv("SW_TEMPLATE_CONFIG", raising=False)
+    result = add_a3_sheet(Drawing())
 
     assert result["status"] == "blocked"
-    assert result["error_code"] == "DRAWING_GBT_TEMPLATE_MISSING"
+    assert result["error_code"] == "DRAWING_TEMPLATE_CONFIG_INVALID"
 
 
-def test_setup_current_sheet_as_a3_uses_verified_signature(tmp_path):
-    """@brief 当前页配置必须使用本机 Interop 核对过的 SetupSheet6 参数顺序。"""
-    template = tmp_path / "a3 - gb.slddrt"
-    template.write_text("gb", encoding="utf-8")
+def test_setup_current_sheet_as_a3_uses_verified_signature(tmp_path, monkeypatch):
+    """Pass SetupSheet6 parameters in the order verified with local Interop."""
+    template = tmp_path / "A3.slddrt"
+    template.touch()
+    _configure_sheet(tmp_path, monkeypatch, template)
 
     class Sheet:
         def GetName(self):
@@ -923,15 +952,15 @@ def test_setup_current_sheet_as_a3_uses_verified_signature(tmp_path):
             return True
 
     drawing = Drawing()
-    result = setup_current_sheet_as_a3(drawing, [template])
+    result = setup_current_sheet_as_a3(drawing)
 
     assert result["status"] == "pass"
-    assert drawing.args[:7] == ("Sheet1", 6, 12, 1.0, 1.0, True, str(template.resolve()))
+    assert drawing.args[:7] == ("Sheet1", 8, 12, 1.0, 1.0, True, str(template.resolve()))
     assert len(drawing.args) == 17
 
 
 @pytest.mark.parametrize("remove_modified_notes", [True, False])
-def test_a2_third_angle_controls_prior_sheet_format_notes(tmp_path, remove_modified_notes):
+def test_a2_third_angle_controls_prior_sheet_format_notes(tmp_path, remove_modified_notes, monkeypatch):
     template = tmp_path / "a2 - iso.slddrt"
     template.touch()
 
@@ -949,8 +978,8 @@ def test_a2_third_angle_controls_prior_sheet_format_notes(tmp_path, remove_modif
 
     drawing = Drawing()
     options = {"remove_modified_notes": True} if remove_modified_notes else {}
-    result = setup_current_sheet(drawing, [template], paper_size="A2", projection="third_angle",
-                                 require_gbt=False, **options)
+    _configure_sheet(tmp_path, monkeypatch, template, "ISO", "A2")
+    result = setup_current_sheet(drawing, standard="ISO", paper_size="A2", projection="third_angle", **options)
 
     assert result["status"] == "pass"
     assert drawing.args[5] is False  # FirstAngle
@@ -959,7 +988,7 @@ def test_a2_third_angle_controls_prior_sheet_format_notes(tmp_path, remove_modif
 
 
 def test_review_drawing_layout_reports_dimension_and_title_collisions():
-    """@brief 尺寸互压及视图侵入标题栏必须返回稳定错误码。"""
+    """Return stable error codes for overlapping dimensions and views intruding on the title block."""
     result = review_drawing_layout({
         "views": [
             {"name": "Front", "box": {"left": 0.01, "bottom": 0.01, "right": 0.10, "top": 0.10}},
@@ -982,7 +1011,7 @@ def test_review_drawing_layout_reports_dimension_and_title_collisions():
 
 
 def test_review_drawing_layout_never_passes_incomplete_boxes():
-    """@brief 缺少 COM 包围盒时必须要求人工复核，不能误报无碰撞。"""
+    """Require manual review when COM bounding boxes are missing."""
     result = review_drawing_layout({
         "views": [{"name": name, "box": None} for name in ("Front", "Top", "Right")],
         "dimensions": [{"name": "D1", "box": None}],
@@ -994,7 +1023,7 @@ def test_review_drawing_layout_never_passes_incomplete_boxes():
 
 
 def test_estimate_dimension_text_box_records_provenance_and_padding():
-    """@brief 估算边界必须记录来源、置信度、格式参数和保守 padding。"""
+    """Record the source, confidence, formatting and conservative padding of estimated bounds."""
     class TextFormat:
         CharHeight = 0.004
         WidthFactor = 0.8
@@ -1028,7 +1057,7 @@ def test_estimate_dimension_text_box_records_provenance_and_padding():
 
 
 def test_estimate_dimension_text_box_uses_placeholder_when_rendered_value_is_hidden():
-    """@brief GetText 不返回主尺寸值时必须使用保守占位，不能估成零宽。"""
+    """Use a conservative placeholder width if GetText omits the primary dimension value."""
     class Annotation:
         def GetPosition(self):
             return (0.100, 0.100, 0.0)
@@ -1050,7 +1079,7 @@ def test_estimate_dimension_text_box_uses_placeholder_when_rendered_value_is_hid
 
 
 def test_inspect_drawing_structure_uses_estimated_dimension_box_without_claiming_native():
-    """@brief 缺原生 GetBox 时结构报告应保留 estimated 来源而不是冒充 native。"""
+    """Report estimated bounds when the native GetBox method is unavailable."""
     class TextFormat:
         CharHeight = 0.0035
         WidthFactor = 1.0
@@ -1097,7 +1126,7 @@ def test_inspect_drawing_structure_uses_estimated_dimension_box_without_claiming
 
 
 def test_review_estimated_dimension_boxes_requires_visual_review_even_without_collision():
-    """@brief 估算边界无碰撞也不得升级为 pass。"""
+    """Require review even when the estimated bounds do not overlap."""
     result = review_drawing_layout({
         "views": [
             {"name": "Front", "box": {"left": 0.01, "bottom": 0.08, "right": 0.09, "top": 0.15}},
@@ -1122,7 +1151,7 @@ def test_review_estimated_dimension_boxes_requires_visual_review_even_without_co
 
 
 def test_review_estimated_overlap_is_risk_not_confirmed_collision():
-    """@brief 估算边界相交必须标记为保守风险，而不是确定碰撞。"""
+    """Flag an overlap of estimated bounds as a potential collision."""
     result = review_drawing_layout({
         "views": [
             {"name": "Front", "box": {"left": 0.01, "bottom": 0.08, "right": 0.09, "top": 0.15}},
@@ -1146,7 +1175,7 @@ def test_review_estimated_overlap_is_risk_not_confirmed_collision():
 
 
 def test_review_drawing_layout_checks_note_collisions_and_missing_boxes():
-    """@brief 注释侵入视图或缺少边界时不能被当作无碰撞。"""
+    """Flag notes with missing bounds or overlaps with views."""
     result = review_drawing_layout({
         "views": [
             {"name": "Front", "sheet": "Sheet1", "box": {"left": 0.10, "bottom": 0.10, "right": 0.20, "top": 0.20}},
@@ -1180,13 +1209,13 @@ def test_review_drawing_layout_checks_note_collisions_and_missing_boxes():
 
 
 def test_blank_section_view_label_is_not_reported_as_user_note_intrusion():
-    """@brief 剖视图自带空标签框与所属视图相交不是技术注释侵入。"""
+    """Allow an empty section label box to intersect its owning view."""
     result = review_drawing_layout({
         "views": [
             {"name": "Front", "type": 7, "sheet": "Sheet1", "box": {"left": 0.02, "bottom": 0.10, "right": 0.10, "top": 0.18}},
             {"name": "Top", "type": 4, "sheet": "Sheet1", "box": {"left": 0.02, "bottom": 0.20, "right": 0.10, "top": 0.27}},
             {"name": "Right", "type": 4, "sheet": "Sheet1", "box": {"left": 0.12, "bottom": 0.10, "right": 0.19, "top": 0.18}},
-            {"name": "剖面视图 A-A", "type": 2, "sheet": "Sheet1", "box": {"left": 0.24, "bottom": 0.10, "right": 0.32, "top": 0.18}},
+            {"name": "Section View A-A", "type": 2, "sheet": "Sheet1", "box": {"left": 0.24, "bottom": 0.10, "right": 0.32, "top": 0.18}},
         ],
         "dimensions": [],
         "notes": [{
@@ -1206,7 +1235,7 @@ def test_blank_section_view_label_is_not_reported_as_user_note_intrusion():
     (3, "Check wall thickness", "Check wall thickness", "note"),
 ])
 def test_inspection_records_native_view_label_ownership(view_type, text, linked_text, expected):
-    """@brief 原生标签只豁免所属视图的外框，普通注释仍参加碰撞审查。"""
+    """Exempt native labels only from their own view boundary. Keep checking ordinary notes."""
     class Note:
         PropertyLinkedText = linked_text
 

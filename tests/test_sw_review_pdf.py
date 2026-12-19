@@ -1,20 +1,18 @@
-"""@brief SolidWorks PDF 矢量文字边界复核测试。"""
+"""Check the bounds of vector text exported from SOLIDWORKS to PDF."""
+import sys
 from pathlib import Path
 
 import pytest
 
-from scripts.sw_review import _import_pdf_parser, _PDF_DIMENSION_TEXT, inspect_pdf_text_layout
+from scripts.sw_review import _PDF_DIMENSION_TEXT, inspect_pdf_text_layout
 from scripts.sw_drawing_review import review_drawing_artifacts
 
 
 def test_pdf_vector_text_boxes_are_extracted_without_claiming_com_native(tmp_path: Path) -> None:
-    """@brief PDF span 应保留真实边界来源，并识别尺寸候选。"""
-    try:
-        fitz = _import_pdf_parser()
-    except ImportError:
-        pytest.skip("PyMuPDF 未安装")
+    """Retain the source of each span and identify possible dimension text."""
+    pymupdf = pytest.importorskip("pymupdf")
     target = tmp_path / "drawing.pdf"
-    document = fitz.open()
+    document = pymupdf.open()
     page = document.new_page(width=595, height=842)
     page.insert_text((72, 100), "DIM R10 mm", fontsize=12)
     document.save(target)
@@ -30,10 +28,10 @@ def test_pdf_vector_text_boxes_are_extracted_without_claiming_com_native(tmp_pat
 
 
 def test_pdf_repeated_hole_dimension_is_recognised_when_diameter_is_vector(tmp_path: Path) -> None:
-    """直径符号可能以矢量图元输出，文字层只剩 4X 10。"""
-    fitz = _import_pdf_parser()
+    """A vector diameter symbol may leave only 4X 10 in the text layer."""
+    pymupdf = pytest.importorskip("pymupdf")
     target = tmp_path / "hole-dimension.pdf"
-    document = fitz.open()
+    document = pymupdf.open()
     page = document.new_page(width=300, height=200)
     page.insert_text((50, 80), "4X 10", fontsize=12)
     page.insert_text((50, 120), "4X bracket", fontsize=12)
@@ -65,13 +63,10 @@ def test_degree_inside_unrelated_unit_or_word_is_not_angular_dimension(text):
 
 
 def test_pdf_overlapping_vector_text_is_reported(tmp_path: Path) -> None:
-    """@brief 同页实际文字框重叠应返回稳定错误码。"""
-    try:
-        fitz = _import_pdf_parser()
-    except ImportError:
-        pytest.skip("PyMuPDF 未安装")
+    """Return a stable error code when two text boxes overlap on the same page."""
+    pymupdf = pytest.importorskip("pymupdf")
     target = tmp_path / "overlap.pdf"
-    document = fitz.open()
+    document = pymupdf.open()
     page = document.new_page(width=300, height=200)
     page.insert_text((50, 80), "R10 mm", fontsize=20)
     page.insert_text((55, 80), "R12 mm", fontsize=20)
@@ -86,14 +81,14 @@ def test_pdf_overlapping_vector_text_is_reported(tmp_path: Path) -> None:
 
 
 def test_pdf_frame_labels_and_single_character_markers_are_not_overlap_defects(tmp_path: Path) -> None:
-    """@brief 图框分区字母/单字符页码的字体盒相交不应阻断真实图纸。"""
-    fitz = _import_pdf_parser()
+    """Ignore overlaps of border zone letters and single-character page numbers."""
+    pymupdf = pytest.importorskip("pymupdf")
     target = tmp_path / "frame-labels.pdf"
-    document = fitz.open()
+    document = pymupdf.open()
     page = document.new_page(width=300, height=200)
-    page.insert_text((50, 80), "签    字", fontsize=12)
+    page.insert_text((50, 80), "Signed", fontsize=12)
     page.insert_text((50, 80), "F", fontsize=15)
-    page.insert_text((150, 120), "共  张", fontsize=12)
+    page.insert_text((150, 120), "Total sheets", fontsize=12)
     page.insert_text((150, 120), "1", fontsize=15)
     document.save(target)
     document.close()
@@ -104,10 +99,10 @@ def test_pdf_frame_labels_and_single_character_markers_are_not_overlap_defects(t
 
 
 def test_pdf_overlapping_vector_text_blocks_drawing_delivery(tmp_path: Path) -> None:
-    """@brief PDF 已确认文字框重叠时，工程图审查不能沿其它路径放行。"""
-    fitz = _import_pdf_parser()
+    """Block drawing delivery when overlapping PDF text is confirmed."""
+    pymupdf = pytest.importorskip("pymupdf")
     target = tmp_path / "overlap-delivery.pdf"
-    document = fitz.open()
+    document = pymupdf.open()
     page = document.new_page(width=595, height=842)
     page.insert_text((72, 100), "R10 mm", fontsize=20)
     page.insert_text((77, 100), "R12 mm", fontsize=20)
@@ -115,7 +110,7 @@ def test_pdf_overlapping_vector_text_blocks_drawing_delivery(tmp_path: Path) -> 
     document.close()
     spec = {
         "schemaVersion": "1.0", "sourceModel": "C:/cad/part.sldprt", "documentType": "part",
-        "standard": "GB_T", "projection": "first_angle", "paperSize": "A3",
+        "standard": "ESKD", "projection": "first_angle", "paperSize": "A3",
         "modelSizeMm": [120, 80, 12],
         "views": {"front": {}, "top": {}, "right": {}},
         "outputs": {"slddrw": True, "pdf": True, "report": True},
@@ -134,3 +129,18 @@ def test_pdf_overlapping_vector_text_blocks_drawing_delivery(tmp_path: Path) -> 
     assert result["status"] == "blocked"
     assert result["manual_review_required"] is True
     assert any(item["code"] == "DRAWING_PDF_TEXT_OVERLAP_RISK" for item in result["findings"])
+
+
+def test_missing_pdf_parser_does_not_change_import_paths(tmp_path, monkeypatch):
+    """Report a missing optional parser without importing from a user-supplied directory."""
+    target = tmp_path / "drawing.pdf"
+    target.write_bytes(b"%PDF-1.7")
+    monkeypatch.setitem(sys.modules, "pymupdf", None)
+    monkeypatch.setenv("CADSTUDIO_PYMUPDF_PATH", str(tmp_path))
+    initial_paths = list(sys.path)
+
+    report = inspect_pdf_text_layout(target)
+
+    assert report["error_code"] == "DRAWING_PDF_TEXT_PARSER_MISSING"
+    assert report["status"] == "blocked"
+    assert sys.path == initial_paths

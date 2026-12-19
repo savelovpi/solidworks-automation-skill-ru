@@ -1,7 +1,7 @@
-"""在开源加强筋支架上执行高级圆角/倒角真机回归。
+"""Native fillet and chamfer regression on an open-source gusset bracket.
 
-@brief 导入 MIT 许可的 CadQuery l_gusset STEP，在复杂单实体上创建四控制点可变半径
-圆角和宽度-宽度倒角，并完成保存、STEP、重开、FeatureData 回读与四视图审查。
+Import the MIT-licensed l_gusset STEP, apply a variable-radius fillet with four
+control points and a two-distance chamfer, and check saved features and four views.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ CHAMFER_FEATURE = "OSS_Gusset_Width_Width_C0p8_C1p4"
 
 
 def _advanced_evidence_passes(evidence: dict[str, Any]) -> bool:
-    """@brief 严格校验本复杂样例的四控制点和不等宽倒角读回值。"""
+    """Check all four control points and both asymmetric chamfer distances."""
     variable = evidence["variable"]
     chamfer = evidence["width_width_chamfer"]
     controls = variable.get("control_points") or []
@@ -70,7 +70,7 @@ def _advanced_evidence_passes(evidence: dict[str, Any]) -> bool:
 
 
 def _sha256(path: Path) -> str:
-    """@brief 计算输入 STEP 的 SHA-256，保证测试来源可追溯。"""
+    """Calculate the input STEP digest for source verification."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -79,10 +79,10 @@ def _sha256(path: Path) -> str:
 
 
 def _body_stats(model: Any) -> dict[str, Any]:
-    """@brief 回读单实体复杂度，拒绝把空导入或多实体误判为有效样例。"""
+    """Reject empty imports and multiple bodies before checking complexity."""
     bodies = tuple(get_com_member(model, "GetBodies2", 0, False) or ())
     if len(bodies) != 1:
-        raise RuntimeError(f"开源支架应为单实体，实际 {len(bodies)}")
+        raise RuntimeError(f"Expected one bracket body, found {len(bodies)}")
     faces = tuple(get_com_member(bodies[0], "GetFaces") or ())
     edges = tuple(get_com_member(bodies[0], "GetEdges") or ())
     analytic_faces = {"plane": 0, "cylinder": 0, "other": 0}
@@ -103,7 +103,7 @@ def _body_stats(model: Any) -> dict[str, Any]:
 
 
 def _add_variable_fillet(model: Any):
-    """@brief 在竖直板 80 mm 外边创建四中间控制点可变半径圆角。"""
+    """Add four intermediate fillet points to the vertical plate's 80 mm outer edge."""
     edge = _find_edge(
         model,
         lambda a, b: _near(a[0], 0.0) and _near(b[0], 0.0)
@@ -113,7 +113,7 @@ def _add_variable_fillet(model: Any):
     controls = ((0.20, 1.2), (0.40, 1.8), (0.60, 0.9), (0.80, 1.5))
     model.ClearSelection2(True)
     if not edge.Select2(False, 1):
-        raise RuntimeError("开源支架可变半径目标边选择失败")
+        raise RuntimeError("Cannot select the bracket edge for the variable fillet")
     start, end = _edge_points(edge)
     for location, _radius in controls:
         xyz = tuple(
@@ -123,7 +123,7 @@ def _add_variable_fillet(model: Any):
         if not model.Extension.SelectByID2(
             "", "POINTREF", *xyz, True, 256, create_empty_dispatch_variant(), 0
         ):
-            raise RuntimeError(f"开源支架控制点选择失败: {location:.2f}")
+            raise RuntimeError(f"Cannot select the bracket control point at {location:.2f}")
     feature = model.FeatureManager.FeatureFillet3(
         SW_FILLET_PROPAGATE + SW_FILLET_UNIFORM_RADIUS + SW_FILLET_VARIABLE_TYPE,
         0.0, 0.0, 0.0, SW_FEATURE_VARIABLE,
@@ -137,7 +137,7 @@ def _add_variable_fillet(model: Any):
 
 
 def _add_width_width_chamfer(model: Any):
-    """@brief 在水平板 40 mm 外边创建 0.8/1.4 mm 宽度-宽度倒角。"""
+    """Chamfer the horizontal plate's 40 mm outer edge at 0.8 and 1.4 mm."""
     edge = _find_edge(
         model,
         lambda a, b: _near(a[0], mm(80.0)) and _near(b[0], mm(80.0))
@@ -146,7 +146,7 @@ def _add_width_width_chamfer(model: Any):
     )
     model.ClearSelection2(True)
     if not edge.Select2(False, 0):
-        raise RuntimeError("开源支架宽度-宽度倒角目标边选择失败")
+        raise RuntimeError("Cannot select the bracket edge for the two-distance chamfer")
     feature = model.FeatureManager.InsertFeatureChamfer(
         0,
         SW_CHAMFER_DISTANCE_DISTANCE,
@@ -161,18 +161,18 @@ def _add_width_width_chamfer(model: Any):
 
 
 def run_regression(args: argparse.Namespace) -> dict[str, Any]:
-    """@brief 执行完整真机闭环并返回可机读证据。"""
+    """Run the native regression and collect structured evidence."""
     source = args.source.resolve()
     if not source.is_file():
-        raise FileNotFoundError(f"开源支架 STEP 不存在: {source}")
+        raise FileNotFoundError(f"Bracket STEP file does not exist: {source}")
     source_sha256 = _sha256(source)
     if args.source_commit != SOURCE_COMMIT:
         raise RuntimeError(
-            f"源提交不匹配: expected={SOURCE_COMMIT}, actual={args.source_commit}"
+            f"Source commit mismatch: expected={SOURCE_COMMIT}, actual={args.source_commit}"
         )
     if source_sha256 != SOURCE_SHA256:
         raise RuntimeError(
-            f"输入 STEP 哈希不匹配: expected={SOURCE_SHA256}, actual={source_sha256}"
+            f"Input STEP hash mismatch: expected={SOURCE_SHA256}, actual={source_sha256}"
         )
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -185,18 +185,18 @@ def run_regression(args: argparse.Namespace) -> dict[str, Any]:
         model = session.open(str(source), read_only=False, silent=True)
         baseline = _body_stats(model)
         if baseline["face_count"] < 12 or baseline["edge_count"] < 30:
-            raise RuntimeError(f"输入支架拓扑复杂度不足: {baseline}")
+            raise RuntimeError(f"The input bracket has insufficient topology: {baseline}")
         if not session.save(model, str(part_path)):
-            raise RuntimeError("开源支架另存为 SLDPRT 失败")
+            raise RuntimeError("Could not save the bracket as SLDPRT")
         variable = _add_variable_fillet(model)
         chamfer = _add_width_width_chamfer(model)
         set_document_appearance(model, "silver")
         _hide_review_helpers(model)
         model.ViewZoomtofit2()
         if not session.save(model):
-            raise RuntimeError("增强支架保存失败")
+            raise RuntimeError("Could not save the modified bracket")
         if not export_to_step(model, str(step_path)):
-            raise RuntimeError("增强支架 STEP 导出失败")
+            raise RuntimeError("Could not export the modified bracket to STEP")
         review, review_path = run_review(
             model,
             output_dir,
@@ -263,22 +263,22 @@ def run_regression(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def parse_args() -> argparse.Namespace:
-    """@brief 解析命令行参数。"""
-    parser = argparse.ArgumentParser(description="验证开源复杂加强筋支架的高级圆角/倒角。")
-    parser.add_argument("--source", type=Path, required=True, help="CadQuery 生成的 l_gusset STEP。")
-    parser.add_argument("--source-commit", default=SOURCE_COMMIT, help="源仓库提交哈希。")
-    parser.add_argument("--version", type=int, default=2026, help="SolidWorks 年份。")
+    """Parse command-line options."""
+    parser = argparse.ArgumentParser(description="Verify advanced fillets and chamfers on the reference gusset bracket.")
+    parser.add_argument("--source", type=Path, required=True, help="Local l_gusset STEP file.")
+    parser.add_argument("--source-commit", default=SOURCE_COMMIT, help="Source repository commit hash.")
+    parser.add_argument("--version", type=int, default=2026, help="SOLIDWORKS release year.")
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path.cwd() / "open_source_bracket_regression",
-        help="回归产物目录。",
+        help="Directory for regression outputs.",
     )
     return parser.parse_args()
 
 
 def main() -> int:
-    """@brief 命令行入口。"""
+    """Command-line entry point."""
     args = parse_args()
     report = run_regression(args)
     report_path = args.output_dir.resolve() / "open_source_bracket_report.json"

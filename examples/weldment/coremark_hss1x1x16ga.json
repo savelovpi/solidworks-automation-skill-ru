@@ -18,7 +18,7 @@
   "regressionGeometry": {
     "outer_mm": 25.4,
     "wall_mm": 1.5875,
-    "profile_note": "双闭合圆角方管轮廓按来源数据使用外圆角 3.175 mm、内圆角 1.5875 mm。",
+    "profile_note": "Two closed square contours with outer and inner radii of 3.175 mm and 1.5875 mm.",
     "frame_width_mm": 300.0,
     "frame_height_mm": 180.0
   }

@@ -1,4 +1,4 @@
-"""DRC 审计工作流（指纹/diff/让步单/风险评分）的无 COM 回归测试。"""
+"""Check Design audit regression."""
 from __future__ import annotations
 
 import pytest
@@ -16,9 +16,9 @@ def test_regression_gate_does_not_treat_missing_evidence_as_a_fix():
 
 def _checks():
     return [
-        {"id": "DRC-HOLE-001", "category": "holes", "status": "fail", "severity": "major", "target": "H1", "message": "边距不足"},
-        {"id": "DRC-GEO-001", "category": "geometry", "status": "warning", "severity": "minor", "message": "壁厚接近"},
-        {"id": "DRC-STD-004", "category": "standard_parts", "status": "fail", "severity": "critical", "target": "S1", "message": "实体>=自由"},
+        {"id": "DRC-HOLE-001", "category": "holes", "status": "fail", "severity": "major", "target": "H1", "message": "Insufficient margin"},
+        {"id": "DRC-GEO-001", "category": "geometry", "status": "warning", "severity": "minor", "message": "Wall thickness near"},
+        {"id": "DRC-STD-004", "category": "standard_parts", "status": "fail", "severity": "critical", "target": "S1", "message": "solid length >= free length"},
         {"id": "DRC-HOLE-OK", "category": "holes", "status": "pass", "severity": "info", "message": "ok"},
     ]
 
@@ -43,19 +43,19 @@ def test_diff_new_fixed_persisting():
 
 def test_waiver_requires_reason_and_owner():
     with pytest.raises(ValueError):
-        audit.validate_waiver({"ruleId": "X", "reason": "r"})  # 缺 owner
+        audit.validate_waiver({"ruleId": "X", "reason": "r"})
     with pytest.raises(ValueError):
-        audit.validate_waiver({"reason": "r", "owner": "o"})  # 缺匹配键
+        audit.validate_waiver({"reason": "r", "owner": "o"})
 
 
 def test_apply_waiver_excludes_from_gate():
     checks = audit.attach_fingerprints(_checks())
-    waivers = [{"ruleId": "DRC-STD-004", "target": "S1", "reason": "客户接受", "owner": "张工", "expiresOn": "2026-12-31"}]
+    waivers = [{"ruleId": "DRC-STD-004", "target": "S1", "reason": "Customer accepted", "owner": "Engineer", "expiresOn": "2026-12-31"}]
     result = audit.apply_waivers(checks, waivers, as_of_date="2026-09-08")
     assert len(result["applied"]) == 1
     waived = [c for c in result["checks"] if c.get("waived")]
     assert waived and waived[0]["id"] == "DRC-STD-004"
-    # H1 fail 仍在 -> 门禁仍 fail
+
     assert audit.gated_status(result["checks"]) == "fail"
 
 
@@ -95,7 +95,7 @@ def test_risk_score_excludes_waived():
     checks = audit.attach_fingerprints(_checks())
     waived = audit.apply_waivers(checks, [{"ruleId": "DRC-STD-004", "reason": "r", "owner": "o"}], as_of_date="2026-09-08")["checks"]
     risk = audit.risk_score(waived)
-    assert risk["score"] == pytest.approx(6.0)  # 去掉 critical(10)
+    assert risk["score"] == pytest.approx(6.0)
 
 
 def test_summarize_audit_end_to_end():
@@ -112,9 +112,6 @@ def test_summarize_audit_end_to_end():
     assert "diff" in result
 
 
-# ---- 回归门禁 ----
-
-
 def _f(rid, status, severity, target=None, **extra):
     d = {"id": rid, "category": "x", "status": status, "severity": severity, "target": target, "message": rid}
     d.update(extra)
@@ -123,7 +120,7 @@ def _f(rid, status, severity, target=None, **extra):
 
 def test_regression_gate_passes_when_improved():
     baseline = [_f("A", "fail", "major", "H1"), _f("B", "warning", "warning")]
-    candidate = [_f("B", "warning", "warning")]  # A 已修复
+    candidate = [_f("B", "warning", "warning")]
     r = audit.assert_no_regression(baseline, candidate)
     assert r["passed"] is True
     assert r["delta"] < 0 and r["fixedCount"] == 1 and r["newCount"] == 0
@@ -140,14 +137,14 @@ def test_regression_gate_rejects_higher_risk():
     r = audit.assert_no_regression(baseline, candidate)
     assert r["passed"] is False
     assert r["delta"] == pytest.approx(5.0)
-    assert any("风险分" in reason for reason in r["reasons"])
+    assert any("Risk score" in reason for reason in r["reasons"])
 
 
 def test_regression_gate_rejects_new_critical_even_if_score_drops():
-    """修好了两个 major(-10)，却引入一个新的 critical(+10)：总分持平/下降也不能放行。"""
+    """Check Regression gate rejects new critical even if score drops."""
     baseline = [_f("A", "fail", "major", "H1"), _f("B", "fail", "major", "H2"), _f("K", "fail", "critical", "S9")]
-    candidate = [_f("K", "fail", "critical", "S9"), _f("N", "fail", "critical", "S1")]  # 新增 critical N
-    r = audit.assert_no_regression(baseline, candidate, tolerance=100.0)  # 容差放大，只剩 critical 规则起作用
+    candidate = [_f("K", "fail", "critical", "S9"), _f("N", "fail", "critical", "S1")]
+    r = audit.assert_no_regression(baseline, candidate, tolerance=100.0)
     assert r["passed"] is False
     assert r["newBlocking"] == [{"id": "N", "target": "S1", "severity": "critical"}]
 
@@ -162,4 +159,4 @@ def test_regression_gate_tolerance_allows_small_increase():
 def test_regression_gate_ignores_waived_findings():
     baseline = [_f("B", "warning", "warning")]
     candidate = [_f("B", "warning", "warning"), _f("N", "fail", "critical", "S1", waived=True)]
-    assert audit.assert_no_regression(baseline, candidate)["passed"] is True  # 已让步的新 critical 不计
+    assert audit.assert_no_regression(baseline, candidate)["passed"] is True

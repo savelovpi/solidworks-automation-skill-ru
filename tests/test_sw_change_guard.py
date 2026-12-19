@@ -1,4 +1,4 @@
-"""变更守护回归测试：孔/面差异、spec 变化、视图与交付物影响。"""
+"""Check Sw change guard regression."""
 import json
 import sys
 from pathlib import Path
@@ -36,10 +36,10 @@ def sample_spec():
 
 def base_identity():
     return identity([
-        face("p1", "凸台-拉伸1", "plane"),
-        face("p2", "凸台-拉伸1", "plane"),
-        cylinder("h1", "凸台-拉伸1", [-30, 15, -6], 4),
-        cylinder("h2", "凸台-拉伸1", [30, -10, -6], 2),
+        face("p1", "Boss-Extrude1", "plane"),
+        face("p2", "Boss-Extrude1", "plane"),
+        cylinder("h1", "Boss-Extrude1", [-30, 15, -6], 4),
+        cylinder("h2", "Boss-Extrude1", [30, -10, -6], 2),
     ])
 
 
@@ -65,10 +65,10 @@ def test_hole_radius_change_marks_views_and_outputs(tmp_path):
     before = snapshot(base_identity(), sample_spec(), tmp_path,
                       outputs=[{"kind": "pdf", "path": str(tmp_path / "a.pdf")}])
     changed = identity([
-        face("p1", "凸台-拉伸1", "plane"),
-        face("p2", "凸台-拉伸1", "plane"),
-        cylinder("h1", "凸台-拉伸1", [-30, 15, -6], 5),
-        cylinder("h2", "凸台-拉伸1", [30, -10, -6], 2),
+        face("p1", "Boss-Extrude1", "plane"),
+        face("p2", "Boss-Extrude1", "plane"),
+        cylinder("h1", "Boss-Extrude1", [-30, 15, -6], 5),
+        cylinder("h2", "Boss-Extrude1", [30, -10, -6], 2),
     ])
     impact = guard.compare_snapshots(before, changed)
     assert impact["status"] == "changed"
@@ -77,7 +77,7 @@ def test_hole_radius_change_marks_views_and_outputs(tmp_path):
     assert impact["holes"][0]["moved"] is False
     assert impact["holes"][0]["beforeRadiusMm"] == pytest.approx(4)
     assert impact["holes"][0]["afterRadiusMm"] == pytest.approx(5)
-    assert impact["featuresAffected"] == ["凸台-拉伸1"]
+    assert impact["featuresAffected"] == ["Boss-Extrude1"]
     assert impact["affectedViews"] == ["front", "sections:S1", "details:D1"]
     assert impact["affectedOutputs"][0]["kind"] == "pdf"
     assert {reason["code"] for reason in impact["reasons"]} >= {"HOLE_CHANGED"}
@@ -86,10 +86,10 @@ def test_hole_radius_change_marks_views_and_outputs(tmp_path):
 def test_hole_moved_is_detected(tmp_path):
     before = snapshot(base_identity(), sample_spec(), tmp_path)
     changed = identity([
-        face("p1", "凸台-拉伸1", "plane"),
-        face("p2", "凸台-拉伸1", "plane"),
-        cylinder("h1", "凸台-拉伸1", [-20, 15, -6], 4),
-        cylinder("h2", "凸台-拉伸1", [30, -10, -6], 2),
+        face("p1", "Boss-Extrude1", "plane"),
+        face("p2", "Boss-Extrude1", "plane"),
+        cylinder("h1", "Boss-Extrude1", [-20, 15, -6], 4),
+        cylinder("h2", "Boss-Extrude1", [30, -10, -6], 2),
     ])
     impact = guard.compare_snapshots(before, changed)
     assert impact["holes"][0]["moved"] is True
@@ -99,9 +99,9 @@ def test_hole_moved_is_detected(tmp_path):
 def test_removed_face_is_blocking(tmp_path):
     before = snapshot(base_identity(), sample_spec(), tmp_path)
     changed = identity([
-        face("p1", "凸台-拉伸1", "plane"),
-        cylinder("h1", "凸台-拉伸1", [-30, 15, -6], 4),
-        cylinder("h2", "凸台-拉伸1", [30, -10, -6], 2),
+        face("p1", "Boss-Extrude1", "plane"),
+        cylinder("h1", "Boss-Extrude1", [-30, 15, -6], 4),
+        cylinder("h2", "Boss-Extrude1", [30, -10, -6], 2),
     ])
     impact = guard.compare_snapshots(before, changed)
     assert impact["faces"]["removed"][0]["pid"] == "p2"
@@ -137,8 +137,8 @@ def test_drawing_view_index_extracts_standard_and_auxiliary():
 def spec_with_bindings():
     spec = sample_spec()
     spec["holeRequirements"] = [
-        {"id": "H1", "specification": "Ø8 通孔", "count": 1, "locationsMm": [[-30, 15]]},
-        {"id": "H2", "specification": "Ø4 通孔", "count": 1, "locationsMm": [[30, -10]]},
+        {"id": "H1", "specification": "Ø8 Through hole", "count": 1, "locationsMm": [[-30, 15]]},
+        {"id": "H2", "specification": "Ø4 Through hole", "count": 1, "locationsMm": [[30, -10]]},
     ]
     spec["requiredDimensions"] = [
         {"id": "D1", "kind": "diameter", "view": "front", "valueMm": 8, "positionMm": [200, 100],
@@ -152,10 +152,10 @@ def spec_with_bindings():
 def test_hole_binding_maps_to_requirement_and_dimension(tmp_path):
     before = snapshot(base_identity(), spec_with_bindings(), tmp_path)
     changed = identity([
-        face("p1", "凸台-拉伸1", "plane"),
-        face("p2", "凸台-拉伸1", "plane"),
-        cylinder("h1", "凸台-拉伸1", [-30, 15, -6], 5),
-        cylinder("h2", "凸台-拉伸1", [30, -10, -6], 2),
+        face("p1", "Boss-Extrude1", "plane"),
+        face("p2", "Boss-Extrude1", "plane"),
+        cylinder("h1", "Boss-Extrude1", [-30, 15, -6], 5),
+        cylinder("h2", "Boss-Extrude1", [30, -10, -6], 2),
     ])
     impact = guard.compare_snapshots(before, changed)
     assert impact["affectedHoleIds"] == ["H1"]
@@ -167,10 +167,10 @@ def test_hole_binding_maps_to_requirement_and_dimension(tmp_path):
 def test_dimension_without_hole_id_is_not_claimed(tmp_path):
     before = snapshot(base_identity(), spec_with_bindings(), tmp_path)
     changed = identity([
-        face("p1", "凸台-拉伸1", "plane"),
-        face("p2", "凸台-拉伸1", "plane"),
-        cylinder("h1", "凸台-拉伸1", [-30, 15, -6], 4),
-        cylinder("h2", "凸台-拉伸1", [30, -10, -6], 3),
+        face("p1", "Boss-Extrude1", "plane"),
+        face("p2", "Boss-Extrude1", "plane"),
+        cylinder("h1", "Boss-Extrude1", [-30, 15, -6], 4),
+        cylinder("h2", "Boss-Extrude1", [30, -10, -6], 3),
     ])
     impact = guard.compare_snapshots(before, changed)
     assert impact["affectedHoleIds"] == ["H2"]
@@ -199,10 +199,10 @@ def test_renamed_model_uses_signature_matching_without_flood(tmp_path):
     before_identity = base_identity()
     before = guard.build_snapshot(before_identity, model_path=tmp_path / "old-name.sldprt")
     renamed = identity([
-        face("q1", "凸台-拉伸1", "plane"),
-        face("q2", "凸台-拉伸1", "plane"),
-        cylinder("qh1", "凸台-拉伸1", [-30, 15, -6], 4),
-        cylinder("qh2", "凸台-拉伸1", [30, -10, -6], 2),
+        face("q1", "Boss-Extrude1", "plane"),
+        face("q2", "Boss-Extrude1", "plane"),
+        cylinder("qh1", "Boss-Extrude1", [-30, 15, -6], 4),
+        cylinder("qh2", "Boss-Extrude1", [30, -10, -6], 2),
     ])
     impact = guard.compare_snapshots(before, renamed, model_path=tmp_path / "new-name.sldprt")
     assert impact["status"] == "changed"
@@ -217,10 +217,10 @@ def test_renamed_model_uses_signature_matching_without_flood(tmp_path):
 def test_renamed_model_still_detects_radius_change(tmp_path):
     before = guard.build_snapshot(base_identity(), model_path=tmp_path / "old.sldprt")
     renamed = identity([
-        face("q1", "凸台-拉伸1", "plane"),
-        face("q2", "凸台-拉伸1", "plane"),
-        cylinder("qh1", "凸台-拉伸1", [-30, 15, -6], 5),
-        cylinder("qh2", "凸台-拉伸1", [30, -10, -6], 2),
+        face("q1", "Boss-Extrude1", "plane"),
+        face("q2", "Boss-Extrude1", "plane"),
+        cylinder("qh1", "Boss-Extrude1", [-30, 15, -6], 5),
+        cylinder("qh2", "Boss-Extrude1", [30, -10, -6], 2),
     ])
     impact = guard.compare_snapshots(before, renamed, model_path=tmp_path / "new.sldprt")
     assert len(impact["holes"]) == 1

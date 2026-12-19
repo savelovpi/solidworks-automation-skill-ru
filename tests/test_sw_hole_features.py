@@ -1,4 +1,4 @@
-"""@brief 复杂孔槽创建封装的离线回归测试。"""
+"""Check Sw hole features regression."""
 
 from contextlib import contextmanager
 
@@ -8,13 +8,13 @@ from scripts import sw_hole_features as holes
 
 
 class FakeFeature:
-    """@brief 模拟 SolidWorks Feature。"""
+    """Fake Feature."""
 
     Name = ""
 
 
 class FakeFeatureManager:
-    """@brief 记录沉头锥形切除参数。"""
+    """Fake Feature Manager."""
 
     def __init__(self):
         self.cut_calls = []
@@ -30,7 +30,7 @@ class FakeFeatureManager:
 
 
 class FakeModel:
-    """@brief 仅提供复杂孔模块直接访问的 FeatureManager。"""
+    """Fake Model."""
 
     def __init__(self):
         self.FeatureManager = FakeFeatureManager()
@@ -41,7 +41,7 @@ class FakeModel:
 
 @pytest.fixture
 def fake_ops(monkeypatch):
-    """@brief 用可观测假对象替换草图与普通切除。"""
+    """Fake ops."""
     calls = {"circles": [], "slots": [], "cuts": [], "selected": []}
 
     @contextmanager
@@ -138,11 +138,11 @@ def test_hole_pattern_preserves_explicit_positions(fake_ops) -> None:
         holes.create_blind_hole,
         diameter=0.008,
         depth=0.010,
-        name="定位盲孔",
+        name="Locator",
     )
 
     assert [item["center_mm"] for item in evidence] == [[10.0, 20.0], [30.0, 40.0]]
-    assert [item["feature_names"][0] for item in evidence] == ["定位盲孔_1", "定位盲孔_2"]
+    assert [item["feature_names"][0] for item in evidence] == ["Locator_1", "Locator_2"]
 
 
 @pytest.mark.parametrize(
@@ -160,13 +160,13 @@ def test_invalid_hole_parameters_fail_before_com(call, fake_ops) -> None:
 
 
 def test_failed_through_cut_reports_state_without_retrying_or_changing_direction(fake_ops, monkeypatch):
-    """缺少 COM 诊断成员仍保留原始失败；不能擅自反向重试。"""
+    """Check Failed through cut reports state without retrying or changing direction."""
     calls = []
     def fail(*args, **kwargs):
         calls.append((args, kwargs))
         return None
     monkeypatch.setattr(holes, "extrude_cut", fail)
-    with pytest.raises(holes.HoleFeatureCreationError, match="SolidWorks 未创建特征: H_Reopen") as error:
+    with pytest.raises(holes.HoleFeatureCreationError, match="SOLIDWORKS did not create feature H_Reopen") as error:
         holes.create_through_hole(FakeModel(), (0.01, 0.02), .006, name="H_Reopen")
     assert len(calls) == 1 and calls[0][0][2] == 0.0 and calls[0][1] == {"direction": True}
     assert error.value.code == "SW_HOLE_NOT_CREATED"

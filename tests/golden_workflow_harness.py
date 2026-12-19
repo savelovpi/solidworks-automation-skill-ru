@@ -1,4 +1,4 @@
-"""@brief P0-2 用例级执行壳；复用 P0-1.2 契约，不改变其已验证安装板流程。"""
+"""Shared native workflow harness for the assembly regression cases."""
 from __future__ import annotations
 import argparse
 from contextlib import redirect_stdout, redirect_stderr
@@ -13,11 +13,11 @@ import uuid
 from solidworks_golden_mounting_bracket_2026 import (ROOT, write_json, sha256_file, write_artifact_ledger, capture_artifact_baseline,
                                                      execute_with_core, MANUAL_REVIEW_BLOCK)
 from golden_workflow_support import (CASE_REGISTRY, evidence_paths, safe_output_path, load_runtime_config,
-                                     diagnose_runtime, valid_process_identity, validate_core_trace)
+                                     check_native_installation, diagnose_runtime, valid_process_identity, validate_core_trace)
 
 
 def checks_for(case, report):
-    """@brief 用例规则与真实实例、环境和清理共同判定；任何未知都不能通过。"""
+    """Check case rules, runtime, instance identity and cleanup. Reject unknowns."""
     connection, cleanup = report.get('connection', {}), report.get('cleanup', {})
     pid = connection.get('process_id')
     diagnostics = report.get('runtime_diagnostics', {})
@@ -26,7 +26,7 @@ def checks_for(case, report):
             and all(diagnostics.get('checks', {}).get(k) is True for k in ('windows','python_64_bit','pythoncom','win32com','comtypes')),
         'real_owned_2026': report.get('backend') == 'real-solidworks-2026' and report.get('mock') is False
             and report.get('version', {}).get('year') == 2026 and connection.get('actual_version') == 2026
-            and connection.get('requested_version') == 2026 and connection.get('started_by_cad_studio') is True
+            and connection.get('requested_version') == 2026 and connection.get('started_by_automation') is True
             and valid_process_identity(pid, report.get('process_created_at')) and report.get('processes_before') == {},
         'safe_cleanup': cleanup.get('status') == 'pass' and cleanup.get('owned_pid') == pid
             and cleanup.get('remaining_documents') == 0 and cleanup.get('exit_requested') is True
@@ -39,7 +39,7 @@ def checks_for(case, report):
 
 
 def adapt_terminal(case, report, output):
-    """@brief 仅向 Core 适配已结束的 CAD 事实，不冒充 Core 调度装配过程。"""
+    """Record final CAD results in the core after the assembly run ends."""
     checks = checks_for(case, report)
     evaluation = report.get('review', {}).get('evaluation', {})
     raw = {'status':'ok' if all(checks.values()) else 'blocked' if 'BLOCKED:' in report.get('error','') else 'failed',
@@ -58,7 +58,7 @@ def adapt_terminal(case, report, output):
 
 
 def inspect_evidence(case, output, report):
-    """@brief 回读全覆盖哈希、Ledger、快照、原始 Review 及实际 Core trace。"""
+    """Verify file hashes, the ledger, measurements, review data and the execution trace."""
     try:
         output = Path(output)
         safe_output_path(output, output)
@@ -111,7 +111,7 @@ def inspect_evidence(case, output, report):
 
 
 def seal(case, output, report):
-    """@brief 写入报告及产物账本；报告/清单的循环引用按 P0-1.2 规则排除。"""
+    """Write the report and ledger without introducing circular file references."""
     for path in [output, output/'report.json', output/'sha256.json', output/'ledgers'/f'{output.name}.ledger.json',*output.rglob('*')]:
         safe_output_path(output,path)
     write_json(output/'report.json',report)
@@ -127,7 +127,7 @@ def seal(case, output, report):
 
 
 def verdict(case, report, expected, integrity):
-    """@brief 显式预期人工阻塞可验收，但任何其它错误均不放行。"""
+    """Accept only the expected manual review block when explicitly requested."""
     checks = checks_for(case,report)
     core = report.get('execution_core',{})
     verification = core.get('verification') or {}
@@ -148,7 +148,7 @@ def verdict(case, report, expected, integrity):
 
 
 def run_once(case, output, expected, runtime_config=None):
-    """@brief 每轮独立目录并保留全部失败；CAD 生命周期由具体用例安全拥有。"""
+    """Use a new directory per run. Each case manages its own CAD session."""
     output=Path(output).resolve()
     output.mkdir(parents=True,exist_ok=False)
     report={'artifact_baseline':capture_artifact_baseline(output),'schema_version':'1.2','case_id':case.CASE_ID,'backend':'real-solidworks-2026','mock':False,
@@ -160,16 +160,11 @@ def run_once(case, output, expected, runtime_config=None):
             try:
                 report['runtime_config']=load_runtime_config(runtime_config,case.CASE_ID)
             except (OSError,ValueError,TypeError) as error:
-                raise RuntimeError(f'BLOCKED: 运行配置不可用: {error}') from error
+                raise RuntimeError(f'BLOCKED: Cannot load runtime configuration: {error}') from error
             report['runtime_diagnostics']=diagnose_runtime(report['runtime_config'])
             if report['runtime_diagnostics']['status']!='pass':
-                raise RuntimeError('BLOCKED: 运行时诊断失败')
-            for command,name in ((['scripts/sw_preflight.py'],'preflight'),(['scripts/cad_studio.py','doctor'],'doctor')):
-                result=subprocess.run([sys.executable,'-X','utf8',*command],cwd=ROOT,capture_output=True,text=True,encoding='utf-8')
-                (output/f'{name}.log').write_text(result.stdout+result.stderr,encoding='utf-8')
-                if result.returncode:
-                    raise RuntimeError('BLOCKED: '+name+' 失败')
-                if name=='doctor': report['doctor']=json.loads(result.stdout)
+                raise RuntimeError('BLOCKED: Runtime diagnostics failed')
+            report["doctor"] = check_native_installation(ROOT, output)
             case.run_cad(output,report)
         except Exception:
             report['error']=traceback.format_exc()
@@ -197,7 +192,7 @@ def run_once(case, output, expected, runtime_config=None):
 
 
 def summarize(case,reports,expected):
-    """@brief 套件再次回读证据，不能重复同一实例、trace 或用不足五轮冒充验收。"""
+    """Recheck evidence, instance identities and trace IDs across the entire suite."""
     rows=[]
     for report in reports:
         result=verdict(case,report,expected,inspect_evidence(case,Path(report['output_dir']),report))
@@ -222,20 +217,20 @@ def summarize(case,reports,expected):
 
 
 def main(case,argv=None):
-    """@brief 严格默认完成模式，显式 blocked 必须五轮且逐轮验收全部满足。"""
+    """Require completion by default or five accepted runs in expected-block mode."""
     parser=argparse.ArgumentParser(description=case.__doc__)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--runs',type=int,choices=range(1,6),default=1)
     parser.add_argument('--expected-terminal',choices=('completed','blocked'),default='completed')
     parser.add_argument('--runtime-config',type=Path)
     args=parser.parse_args(argv)
-    if args.expected_terminal=='blocked' and args.runs!=5: parser.error('预期 blocked 必须五轮')
+    if args.expected_terminal=='blocked' and args.runs!=5: parser.error('Expected-block mode requires exactly five runs')
     args.output.mkdir(parents=True,exist_ok=False)
     reports=[]
     for i in range(1,args.runs+1):
         report=run_once(case,args.output/f'run-{i:02d}',args.expected_terminal,args.runtime_config)
         reports.append(report)
-        # 包括异常清理在内的失败发生后不再启动实例；不足五轮的套件仍明确失败。
+        # Stop starting instances after any failure, including cleanup failures. An incomplete suite fails.
         current=verdict(case,report,args.expected_terminal,inspect_evidence(case,Path(report['output_dir']),report))
         if current['acceptance_status']!='passed':
             break

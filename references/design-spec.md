@@ -1,18 +1,18 @@
-# 设计规格驱动建模
+# Design-Specification-Driven Modeling
 
-用一份**可版本控制的设计规格文件**描述零件，再由执行器幂等地重建模型。
+Describe a part in a **version-controlled design specification**, then let the executor rebuild it idempotently.
 
-## 为什么需要它
+## Why use it?
 
-祈使式调用（`sketch_circle` → `extrude_boss` → `save`）适合一次性的脚本，但不适合
-产品的迭代：工程师真正要做的是"把安装板改成 8mm 厚、四个 M6 孔改成 M8"，
-而不是重写整个建模序列。规格文件的三个价值：
+Imperative calls (`sketch_circle` -> `extrude_boss` -> `save`) suit one-off scripts, but are less suitable
+for product iteration. Engineers want to change a mounting plate to 8 mm thick and its four M6 holes to M8,
+rather than rewrite the entire modeling sequence. The specification supports the following checks.
 
-1. **可 diff / 可 commit** — 提交的是设计意图，不是一次性脚本。
-2. **幂等可重建** — 同一份规格任何时候构建出的特征树结构一致。
-3. **内建验证** — `verify` 段在构建后自动回读几何并与期望比对。
+1. Version the design intent instead of a one-off script.
+2. The same specification produces the same feature-tree structure.
+3. The `verify` section reads geometry after building and compares it with expectations.
 
-## 最小可用规格
+## Minimal usable specification
 
 ```json
 {
@@ -31,42 +31,42 @@
 }
 ```
 
-## 坐标系约定（重要）
+## Coordinate convention (important)
 
-**原点在板料左下角**，板面位于 XY 平面第一象限，沿 +Z 拉伸。
+**The origin is the plate's lower-left corner**. The plate lies in the first quadrant of XY and extrudes along +Z.
 
-因此 `position: [15, 15]` 就是图纸上"距左边 15、距下边 15"，不必做居中偏移的心算。
-这是机械图纸标注孔位的默认方式，规格直接沿用。
+Thus `position: [15, 15]` means 15 from the left edge and 15 from the bottom edge, with no mental center-offset calculation.
+The specification directly adopts this common drawing convention for locating holes.
 
-> 孔中心若落在板外，或有孔壁超出边界，执行器会在建孔**之前**报错并列出越界的孔。
-> 越界的孔在 SolidWorks 里会被静默拒绝（表现为"特征创建成功但不存在"），
-> 提前校验能让你立刻知道是坐标问题而不是 API 问题。
+> If a hole center lies outside the plate or its wall crosses a boundary, the executor reports and lists the offending holes **before** creation.
+> SOLIDWORKS may silently reject out-of-bounds holes, appearing to create a feature that is not present.
+> Early validation identifies a coordinate problem immediately instead of suggesting an API failure.
 
-## 字段参考
+## Field reference
 
-### base（基础实体）
+### base (base solid)
 
-| type | 必填字段 | 说明 |
+| type | Required fields | Description |
 |---|---|---|
-| `rect_plate` | `width` `height` `thickness` | 矩形板，原点在左下角 |
-| `cylinder` | `diameter` `height` | 圆柱，轴心在原点 |
-| `none` | — | 不建基础实体，只建后续特征（须**显式**写出） |
+| `rect_plate` | `width` `height` `thickness` | Rectangular plate with lower-left origin |
+| `cylinder` | `diameter` `height` | Cylinder centered at the origin |
+| `none` | — | No base solid. Create only subsequent features (must be **explicit**) |
 
-省略 `base` 会报 `SPEC_EMPTY`：漏写与"只要后续特征"是两种意图，不能默认混同。
+Omitting `base` returns `SPEC_EMPTY` because an omission and an intentional feature-only model are different intentions.
 
-### holes（孔）
+### holes
 
-| type | 必填字段 |
+| type | Required fields |
 |---|---|
 | `through` | `diameter` `position` |
 | `blind` | `diameter` `depth` `position` |
 | `counterbore` | `diameter` `counterbore_diameter` `counterbore_depth` `position` |
-| `countersink` | `diameter` `countersink_diameter` `angle`（默认 90，包含角） `position` |
+| `countersink` | `diameter` `countersink_diameter` `angle` (default 90, included angle) `position` |
 
-`id` 建议总是提供。缺省时会自动编号（`H1`、`H2`…）并给出提醒——检验记录需要
-稳定的追溯标识，自动编号在插入新孔后会整体错位。
+Always supply `id` where possible. Missing IDs are numbered automatically (`H1`, `H2`...) with a warning because inspection records need
+stable traceability. Inserting a new hole can shift every automatic ID.
 
-**孔阵列**：在孔上附加 `pattern` 字段可一次定义多个孔，执行器展开为独立孔并重新编号：
+For a hole pattern, add a `pattern` field to define multiple holes. The executor expands and renumbers individual holes.
 
 ```json
 { "id": "B", "type": "through", "diameter": 5.5, "position": [60, 40],
@@ -78,103 +78,79 @@
   "pattern": { "type": "linear", "count": 4, "dx": 20, "dy": 0 } }
 ```
 
-`circular` 的孔位相对 `position` 偏移；`start_angle` 以度计，0 度为 +X 方向。
+`circular` positions are offsets from `position`. `start_angle` is degrees, with zero along +X.
 
-### fillets（圆角）
+### fillets
 
 ```json
 { "radius": 4, "axis": "z", "convex_only": true }
 ```
 
-| 字段 | 说明 |
+| Field | Description |
 |---|---|
-| `radius` | 圆角半径 |
-| `axis` | `x` / `y` / `z` / `vertical` / `all`，只对平行于该轴的边倒圆角 |
-| `convex_only` | 只倒凸边（外轮廓） |
-| `concave_only` | 只倒凹边（内角） |
+| `radius` | Fillet radius |
+| `axis` | `x` / `y` / `z` / `vertical` / `all`. Fillet only edges parallel to that axis |
+| `convex_only` | Convex exterior edges only |
+| `concave_only` | Concave internal edges only |
 
-圆角半径超过板厚一半时会给出 DFM 警告（SolidWorks 可能无法生成或产生自交）。
+A radius exceeding half the plate thickness produces a DFM warning because SOLIDWORKS may fail or produce self-intersection.
 
-选不到边线时该圆角被**跳过并记入警告**，不会退回"对当前选择集操作"——
-后者会把圆角加到错误的边上，产生难以排查的模型。
+If no edges are found, the fillet is **skipped with a warning**. Execution does not fall back to operating on the current selection set,
+which could fillet the wrong edges and produce difficult-to-diagnose geometry.
 
-### verify（构建后验证）
+### verify (post-build verification)
 
-| 字段 | 说明 |
+| Field | Description |
 |---|---|
-| `envelope_mm` | 期望的零件实体外形尺寸，按模型 `[X, Y, Z]` 轴排列 |
-| `hole_count` | 期望的孔数 |
-| `tolerance_mm` | 尺寸公差（默认 0.1） |
-| `min_mass_g` / `max_mass_g` | 质量上下限 |
+| `envelope_mm` | Expected bounding-box size `[length, width, height]` |
+| `hole_count` | Expected hole count |
+| `tolerance_mm` | Dimensional tolerance (default 0.1) |
+| `min_mass_g` / `max_mass_g` | Lower/upper mass limits |
 
-验证结果有三种状态：`pass`（全部符合）、`warn`（有偏差，需人工复核）、
-`skipped`（未提供 verify 段）。**偏差不会自动判为失败**——设计变更也会导致
-尺寸变化，必须由工程师判断。
+Verification returns one of `pass` (all match), `warn` (deviations requiring human review),
+and `skipped` (no verify section). A design change can also
+change dimensions, so an engineer must judge them.
 
-## 单位
+## Units
 
-`units` 支持 `mm`（默认）、`cm`、`m`、`in`。规格内所有长度按该单位书写，
-执行器统一换算为毫米。**不支持猜单位**：未知单位会直接报错。
+`units` accepts `mm` (default), `cm`, `m` and `in`. Express all specification lengths in that unit.
+the executor converts them to millimeters. Unknown units cause an error.
 
-## 使用方式
+## Validation and building
 
-```
-# 只校验，不建模型（改规格时反复调用）
-design_spec_validate  { "spec_path": "D:/designs/motor_mount.json" }
+Use `design_spec_validate` with the absolute path of the project JSON file as `spec_path`. Address all reported input errors and check that units, datums and feature counts agree with the request. Then use `design_spec_build` with that specification and a fresh project `output_path` ending in `.sldprt`. Recheck the target before approving a write.
 
-# 校验并构建
-design_spec_build     { "spec_path": "D:/designs/motor_mount.json",
-                        "output_path": "D:/designs/motor_mount.sldprt" }
-```
+## Result structure and evidence
 
-也可以直接调用 Python：
+The table lists the fields returned by `build_from_spec`.
 
-```python
-from scripts.design_spec import load_design_spec
-from scripts.build_from_spec import build_from_spec
-from scripts.sw_connect import connect_solidworks, new_document, save_document
-
-validation = load_design_spec("D:/designs/motor_mount.json")
-assert validation["status"] == "ok", validation["errors"]
-
-sw, _ = connect_solidworks()
-model = new_document(sw, "part")
-audit = build_from_spec(model, validation["normalized"])
-print(audit["status"], audit["verification"])
-save_document(model, "D:/designs/motor_mount.sldprt")
-```
-
-## 返回结构与证据
-
-`build_from_spec` 返回的审计结果包含：
-
-| 字段 | 含义 |
+| Field | Meaning |
 |---|---|
 | `status` | `ok` / `warn` / `error` |
-| `steps` | 每一步的实际执行情况（特征名、位置、是否成功） |
-| `hole_count_requested` / `hole_count_created` | 规格要求的孔数 vs 实际创建的孔数 |
-| `fillet_results` | 每个圆角选中的边数与特征名 |
-| `warnings` | 不阻断的问题（DFM 提示、圆角跳过、材料未分配） |
-| `errors` | 阻断性问题，附带可操作的下一步 |
-| `measurements.bounding_box` | 毫米包围盒。要求核验 `verify.envelope_mm` 时，按当前配置全部实体的轴向极值测量；否则为近似包围盒。 |
-| `measurements.mass_properties` | 回读的质量、体积、材料 |
-| `verification` | 与 `verify` 段的比对结论 |
+| `steps` | Execution details including feature name, position and success |
+| `hole_count_requested` / `hole_count_created` | Requested versus actually created hole counts |
+| `fillet_results` | Selected-edge count and feature name for each fillet |
+| `warnings` | Nonblocking issues including DFM guidance, skipped fillets, missing material |
+| `errors` | Blocking issues with actionable next steps |
+| `measurements.bounding_box` | Read-back bounding box in millimeters |
+| `measurements.mass_properties` | Read-back mass, volume and material |
+| `verification` | Comparison with the `verify` section |
 
-增量检查应看 `steps`：它逐条列出"哪个孔在什么位置、创建成了什么特征"，
-便于与图纸逐项核对。
+For incremental inspection, examine `steps`, which records each hole's position and resulting feature
+so the drawing can be checked item by item.
 
-## 常见错误码
+## Common error codes
 
-| 错误码 | 含义与处理 |
+| Error code | Meaning and action |
 |---|---|
-| `SPEC_UNIT_UNSUPPORTED` | 单位不在支持列表；改为 mm/cm/m/in |
-| `SPEC_EMPTY` | 未定义 `base`；确认是否漏写，或显式写 `"type": "none"` |
-| `SPEC_HOLE_ID_DUPLICATE` | 孔 id 重复，改为唯一值 |
-| `SPEC_FIELD_MISSING` | 缺少该孔类型必填的尺寸字段 |
-| `SPEC_NOT_POSITIVE` | 尺寸必须为正数 |
-| `SPEC_HOLE_TYPE` | 未知孔类型 |
-| `SPEC_HOLES_TOO_MANY` | 孔数超过 200 上限 |
-| `SPEC_JSON_INVALID` | JSON 语法错误，附带解析位置 |
-| `SPEC_FILE_MISSING` | 文件路径不存在（使用绝对路径） |
+| `SPEC_UNIT_UNSUPPORTED` | Unsupported unit. Use mm/cm/m/in |
+| `SPEC_EMPTY` | Missing `base`. Supply it or explicitly use `"type": "none"` |
+| `SPEC_HOLE_ID_DUPLICATE` | Duplicate hole ID. Make it unique |
+| `SPEC_FIELD_MISSING` | A required dimension for the hole type is missing |
+| `SPEC_NOT_POSITIVE` | A dimension must be positive |
+| `SPEC_HOLE_TYPE` | Unknown hole type |
+| `SPEC_HOLES_TOO_MANY` | Hole count exceeds the limit of 200 |
+| `SPEC_JSON_INVALID` | Invalid JSON. Includes parsing location |
+| `SPEC_FILE_MISSING` | File path does not exist. Use an absolute path |
 
-校验器**一次性返回全部错误**，而不是遇到第一个就停，便于一次改完。
+The validator returns **all errors together** rather than stopping at the first, allowing one complete correction pass.

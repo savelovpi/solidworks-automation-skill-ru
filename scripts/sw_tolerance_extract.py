@@ -1,7 +1,4 @@
-"""只读提取 SolidWorks 已显示尺寸的公差信息，输出须人工复核。
-
-模型遍历不保证覆盖所有配置、隐藏尺寸或图纸视图。不会修改用户文档；文件输出不覆盖已有文件。
-"""
+"""Extract tolerances from displayed SOLIDWORKS dimensions without writing."""
 from __future__ import annotations
 
 import csv
@@ -31,7 +28,7 @@ def _optional(obj: Any, name: str, *args: Any) -> Any:
 
 
 def _tolerance_bound(tolerance: Any, method: str) -> tuple[float | None, str | None]:
-    """2026 API: 返回状态码，实际值通过 VT_BYREF | VT_R8 输出。"""
+    """Read the 2026 API status and the values passed back by reference."""
     try:
         import pythoncom
         from win32com.client import VARIANT
@@ -39,28 +36,28 @@ def _tolerance_bound(tolerance: Any, method: str) -> tuple[float | None, str | N
         status = get_com_member(tolerance, method, output)
         value = output.value
         if isinstance(status, bool) or status != 0 or not isinstance(value, (int, float)) or not math.isfinite(value):
-            return None, f"{method} 返回非有效状态或非有限值"
+            return None, f"{method} returned invalid status or non-finite value"
         return float(value), None
     except Exception as exc:
-        return None, f"{method} 读取失败: {type(exc).__name__}"
+        return None, f"{method} read failed. {type(exc).__name__}"
 
 
 def _dimension_row(dimension: Any, owner: str) -> tuple[dict[str, Any] | None, str | None]:
     name = str(_optional(dimension, "FullName") or "")
     kind = _optional(dimension, "GetType")
-    # swDimensionParamType_e: double linear=0，double angular=1。
+    # swDimensionParamType_e: double linear=0,double angular=1.
     if isinstance(kind, bool) or kind not in (0, 1):
-        return None, f"{name or '<unnamed>'}: 未支持的尺寸类型 {kind!r}"
+        return None, f"{name or '<unnamed>'} has unsupported dimension type {kind!r}"
     value = _optional(dimension, "GetSystemValue3", 1, None)  # swThisConfiguration
     if isinstance(value, (tuple, list)):
         value = value[0] if len(value) == 1 else None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        return None, f"{name or '<unnamed>'}: 无法读取当前配置的尺寸值"
+        return None, f"{name or '<unnamed>'} cannot read dimension in current configuration"
     scale = 1000.0 if kind == 0 else 180.0 / math.pi
     tolerance = _optional(dimension, "Tolerance")
     type_code = _optional(tolerance, "Type")
     if isinstance(type_code, bool) or not isinstance(type_code, int) or type_code not in TOLERANCE_TYPES:
-        return None, f"{name or '<unnamed>'}: 公差类型不可用或未支持"
+        return None, f"{name or '<unnamed>'} has unknown or unsupported tolerance type"
     lower = upper = None
     row_status = "not_toleranced" if type_code in (0, 1) else "measured"
     if type_code not in (0, 1):
@@ -79,16 +76,16 @@ def _dimension_row(dimension: Any, owner: str) -> tuple[dict[str, Any] | None, s
 
 
 def extract_tolerances(model: Any) -> dict[str, Any]:
-    """读取零件/装配特征或工程图视图上的已显示尺寸，不宣称完整覆盖。"""
+    """Read displayed dimensions on part or assembly features and drawing views."""
     doc_type = _optional(model, "GetType")
     if doc_type not in (1, 2, 3):
-        return {"status": "blocked", "rows": [], "warnings": ["文档类型未知或不受支持"], "reviewRequired": True}
+        return {"status": "blocked", "rows": [], "warnings": ["Unknown or unsupported document type"], "reviewRequired": True}
     rows: list[dict[str, Any]] = []
     warnings: list[str] = []
     seen: set[str] = set()
     owner = _optional(model, "GetFirstView" if doc_type == 3 else "FirstFeature")
     if owner is None:
-        return {"status": "blocked", "rows": [], "warnings": ["无法读取文档的特征或视图，不能判断尺寸是否为空"], "reviewRequired": True}
+        return {"status": "blocked", "rows": [], "warnings": ["Cannot read document features or views, Unable to confirm absence of dimensions"], "reviewRequired": True}
     for _ in range(20000):
         if owner is None:
             break
@@ -99,29 +96,29 @@ def extract_tolerances(model: Any) -> dict[str, Any]:
                 break
             dimension = _optional(display, "GetDimension2", 0) or _optional(display, "GetDimension")
             if dimension is None:
-                warnings.append("部分显示尺寸无法解析")
+                warnings.append("Some displayed dimensions could not be resolved")
             else:
                 row, error = _dimension_row(dimension, owner_name)
                 if error:
                     warnings.append(error)
                 elif row is not None:
-                    # 同一模型尺寸可能经特征树重复枚举；无名称时保留并提示人工检查。
+
                     key = row["name"] if doc_type != 3 else f"{owner_name}\x00{row['name']}"
                     if not row["name"] or key not in seen:
                         rows.append(row)
                         if row["name"]:
                             seen.add(key)
                         else:
-                            warnings.append("存在未命名尺寸，无法可靠去重")
+                            warnings.append("Unnamed dimensions found, Reliable deduplication is unavailable")
             display = _optional(owner, "GetNextDisplayDimension", display)
         else:
-            warnings.append("显示尺寸遍历达到上限，结果不完整")
+            warnings.append("Displayed dimension traversal limit reached, Incomplete results")
         owner = _optional(owner, "GetNextView" if doc_type == 3 else "GetNextFeature")
     else:
-        warnings.append("特征或视图遍历达到上限，结果不完整")
+        warnings.append("Feature or view traversal limit reached, Incomplete results")
     if any(row["status"] == "incomplete" for row in rows):
-        warnings.append("部分公差值未能读取，不能按零处理")
-    warnings.append("仅覆盖当前配置的已显示尺寸，隐藏尺寸及其他配置需另行核对")
+        warnings.append("Some tolerances could not be read. Do not treat them as zero.")
+    warnings.append("Includes displayed dimensions in the active configuration only, Check hidden dimensions and other configurations separately")
     return {"status": "review_required", "rows": rows, "warnings": warnings, "reviewRequired": True}
 
 
@@ -141,9 +138,9 @@ def write_csv(rows: list[dict[str, Any]], destination: str | Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     import argparse
     import json
-    parser = argparse.ArgumentParser(description="只读提取已显示尺寸的公差；输出必须是新文件。")
-    parser.add_argument("model", help="已保存的 SLDPRT、SLDASM 或 SLDDRW")
-    parser.add_argument("--output", required=True, help="不覆盖的 CSV 路径")
+    parser = argparse.ArgumentParser(description="Read tolerances of displayed dimensions. Specify a new output file.")
+    parser.add_argument("model", help="Saved SLDPRT, SLDASM or SLDDRW")
+    parser.add_argument("--output", required=True, help="New CSV path")
     args = parser.parse_args(argv)
     try:
         from .sw_session import SolidWorksSession
@@ -153,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         from sw_read_guard import SolidWorksReadGuard
     source = Path(os.path.expandvars(args.model)).expanduser().resolve()
     if not source.is_file() or source.suffix.casefold() not in {".sldprt", ".sldasm", ".slddrw"}:
-        parser.error("需要已保存的 SolidWorks 模型或图纸")
+        parser.error("Requires a saved SolidWorks model or drawing")
     with SolidWorksReadGuard():
         with SolidWorksSession(visible=True) as session:
             model = session.open(str(source), read_only=True, silent=True)
