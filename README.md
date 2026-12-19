@@ -1,5 +1,7 @@
 # SOLIDWORKS Automation
 
+> **Experimental HoldLine archive.** Use [solidworks-only](https://github.com/savelovpi/solidworks-automation-skill-ru/tree/solidworks-only) for ordinary work. The upstream native HoldLine experiment caused a SOLIDWORKS host fault on 2026 SP1.1. This branch retains its [source code](subskills/solidworks-fillet-chamfer-cnc/scripts/hold_line_bridge.py) and tests for offline review. Compilation and execution through the Python bridge are disabled. The native source files are untrusted research material. Do not compile, load, or run them. No MCP operation exposes this experiment.
+
 English-language Codex skills and a local MCP server for SOLIDWORKS on Windows. The server exposes 57 operations through a three-tool catalog by default. It runs over standard input and output and needs no web service, installer, API key or automatic updater.
 
 **Validation status.** The offline tests exercise schemas, permissions, protocol behavior and simulated CAD objects. This edition has not been tested against a running SOLIDWORKS installation. Treat native models and drawing output as pending engineering review.

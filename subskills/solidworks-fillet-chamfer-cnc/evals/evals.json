@@ -9,8 +9,8 @@
     },
     {
       "id": 2,
-      "prompt": "Compare a face fillet, a full round and a three-edge corner setback. Which selections and measurements must I confirm before accepting the model?",
-      "expected_output": "Check two face sets and available clearance for the face fillet. Require two side groups and one center group for a full round. Match one setback distance to each of three incident edges and check the lengths. Inspect rebuilt and reopened geometry before reporting success.",
+      "prompt": "Create a hold line face fillet on a split face. Do not substitute a standard face fillet.",
+      "expected_output": "Explain the required face marks 2 and 4, line mark 8 and GetHoldLineCount=1. Keep the experimental bridge disabled. Report the unresolved case as blocked without invoking a macro or direct COM.",
       "files": []
     },
     {

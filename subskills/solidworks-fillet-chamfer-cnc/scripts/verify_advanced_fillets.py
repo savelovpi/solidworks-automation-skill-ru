@@ -1,6 +1,6 @@
 """SOLIDWORKS 2026 advanced fillet capability checks and native regressions.
 
-Check variable-radius, face, curvature-continuous, full-round and setback fillets and two-distance chamfers.
+Check variable, hold line, curvature-continuous, full-round and setback fillets and two-distance chamfers.
 Each case requires a separate part, native save, STEP export, reopening and preview checks.
 """
 
@@ -24,6 +24,7 @@ from advanced_fillet_strategy import (  # noqa: E402
     ADVANCED_KINDS,
     FaceFilletSpec,
     FullRoundFilletSpec,
+    HoldLineFilletSpec,
     SetbackFilletSpec,
     SurfaceCombinationSpec,
     VariableFilletSpec,
@@ -32,10 +33,17 @@ from advanced_fillet_strategy import (  # noqa: E402
     inspect_typelib_members,
     validate_face_spec,
     validate_full_round_spec,
+    validate_hold_line_spec,
     validate_setback_spec,
     validate_surface_combination_spec,
     validate_variable_spec,
     validate_width_width_chamfer_spec,
+)
+from hold_line_bridge import (  # noqa: E402
+    HoldLineBridgeError,
+    create_hold_line_via_csharp,
+    create_hold_line_via_native_addin,
+    unsafe_hold_line_probe_enabled,
 )
 from sw_appearance import set_document_appearance  # noqa: E402
 from cad_installation import discover_installations  # noqa: E402
@@ -47,7 +55,7 @@ from sw_session import SolidWorksSession  # noqa: E402
 from sw_preflight import import_com_dependencies  # noqa: E402
 
 
-pythoncom, _, VARIANT = import_com_dependencies()
+pythoncom, _win32com_client, VARIANT = import_com_dependencies()
 
 
 SW_SOLID_BODY = 0
@@ -66,11 +74,24 @@ SW_FILLET_PROPAGATE = 1
 SW_FILLET_UNIFORM_RADIUS = 2
 SW_FILLET_VARIABLE_TYPE = 4
 SW_FILLET_CORNER_TYPE = 32
+SW_FILLET_USE_TANGENT_HOLD_LINE = 16
 SW_CHAMFER_DISTANCE_DISTANCE = 2
 SW_CHAMFER_TANGENT_PROPAGATION = 4
 GEOMETRY_TOLERANCE_M = 1e-5
 SW_DISPLAY_ORIGINS = 6
 SW_DISPLAY_REFERENCE_TRIAD = 205
+
+
+class HoldLineInteropBlockedError(RuntimeError):
+    """The geometry is ready but the available backends could not persist a hold line feature."""
+
+    def __init__(self, attempts: list[dict[str, Any]]):
+        super().__init__(
+            "SOLIDWORKS 2026 SP1.1 hold line tests in Python, C#, SWBasic and in-process C++ "
+            "failed at HoldLines or ISetHoldLines. "
+            f"Recorded {len(attempts)} controlled attempts"
+        )
+        self.attempts = attempts
 
 
 def _dispatch_array(items: tuple[Any, ...]):
@@ -84,6 +105,20 @@ def _double_array(values: tuple[float, ...] | list[float]):
         pythoncom.VT_ARRAY | pythoncom.VT_R8,
         [float(value) for value in values],
     )
+
+
+def _variant_array(items: tuple[Any, ...]):
+    """Build a SAFEARRAY of VARIANT values for a property setter."""
+    return VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, list(items))
+
+
+def _typed_feature_data(data, interface_name: str):
+    """Wrap untyped FeatureData with the generated 2026 makepy interface."""
+    module = _win32com_client.gencache.EnsureModule(
+        "{83A33D31-27C5-11CE-BFD4-00400513BB57}", 0, 34, 0
+    )
+    interface = getattr(module, interface_name)
+    return interface(data._oleobj_)
 
 
 def _find_typelib(explicit: Path | None) -> Path:
@@ -185,6 +220,29 @@ def _create_cylinder(model, radius_mm: float, height_mm: float, name: str):
     feature.Name = name
     model.ForceRebuild3(False)
     return feature
+
+
+def _add_projected_hold_line(model):
+    """Project a split line onto the top face, 4 mm from the outer edge."""
+    _select_plane(model)
+    model.SketchManager.InsertSketch(True)
+    active = model.SketchManager.ActiveSketch
+    sketch_name = active.Name if active else "Sketch1"
+    model.SketchManager.CreateLine(mm(-30.0), mm(21.0), 0, mm(30.0), mm(21.0), 0)
+    model.SketchManager.InsertSketch(True)
+    top = _find_face(model, lambda box: _near(box[2], mm(16.0)) and _near(box[5], mm(16.0)))
+    model.ClearSelection2(True)
+    if not model.Extension.SelectByID2(
+        sketch_name, "SKETCH", 0, 0, 0, False, 4, create_empty_dispatch_variant(), 0
+    ):
+        raise RuntimeError(f"Cannot select hold line projection sketch: {sketch_name}")
+    if not top.Select2(True, 1):
+        raise RuntimeError("Cannot select the target face for the split")
+    model.InsertSplitLineProject(True, True)
+    if not model.ForceRebuild3(False):
+        raise RuntimeError("Projected hold line rebuild failed")
+    if model.FeatureByName("Split Line1") is None:
+        raise RuntimeError("The projected hold line is missing from the feature tree")
 
 
 def _body(model):
@@ -381,6 +439,190 @@ def _create_face(model):
     return _assert_feature(model, feature, "Advanced_Face_Fillet_R4"), validation
 
 
+def _create_hold_line(model, sw=None):
+    """Try the native C++ hold line implementation first and record backend failures."""
+    spec = HoldLineFilletSpec(radius=4.0, hold_line_count=1)
+    if not unsafe_hold_line_probe_enabled():
+        raise HoldLineInteropBlockedError([{"status": "blocked", "reason": "source_review_only"}])
+    _add_projected_hold_line(model)
+    inner_top = _find_face(
+        model,
+        lambda box: _near(box[1], mm(-25.0)) and _near(box[4], mm(21.0))
+        and _near(box[2], mm(16.0)) and _near(box[5], mm(16.0)),
+    )
+    outer_top = _find_face(
+        model,
+        lambda box: _near(box[1], mm(21.0)) and _near(box[4], mm(25.0))
+        and _near(box[2], mm(16.0)) and _near(box[5], mm(16.0)),
+    )
+    side = _find_face(model, lambda box: _near(box[1], mm(25.0)) and _near(box[4], mm(25.0)))
+    hold_line = _find_edge(
+        model,
+        lambda a, b: _near(abs(a[0] - b[0]), mm(60.0))
+        and _near(a[1], mm(21.0)) and _near(b[1], mm(21.0))
+        and _near(a[2], mm(16.0)) and _near(b[2], mm(16.0)),
+    )
+    validation = validate_hold_line_spec(
+        spec,
+        clearance_mm=16.0,
+        available_hold_lines=1,
+    )
+    attempts = []
+    try:
+        model.ClearSelection2(True)
+        if (
+            not outer_top.Select2(False, 2)
+            or not side.Select2(True, 4)
+            or not hold_line.Select2(True, 8)
+        ):
+            raise HoldLineBridgeError("Could not select the face sets or hold line for the SWBasic bridge")
+        native = create_hold_line_via_native_addin(
+            sw,
+            str(get_com_member(model, "GetTitle")),
+        )
+        feature_name = str(native.get("featureName") or "Advanced_Hold_Line_Fillet")
+        feature = model.FeatureByName(feature_name)
+        if feature is None:
+            raise HoldLineBridgeError(
+                "Native add-in reported success but the Python session could not find the feature",
+                native,
+            )
+        validation["backend"] = "native-cpp-swb"
+        validation["native_bridge"] = native
+        return _assert_feature(model, feature, feature_name), validation
+    except HoldLineBridgeError as exc:
+        attempts.append({
+            "api": "C++ ISimpleFilletFeatureData2.ISetHoldLines",
+            "backend": "native-cpp-swb",
+            "error": str(exc),
+            "evidence": exc.evidence,
+            "created": False,
+        })
+    try:
+        bridge = create_hold_line_via_csharp(
+            str(get_com_member(model, "GetTitle")),
+            solidworks_revision=str(get_com_member(sw, "RevisionNumber")),
+        )
+        feature_name = str(bridge.get("featureName") or "Advanced_Hold_Line_Fillet")
+        feature = model.FeatureByName(feature_name)
+        if feature is None:
+            raise HoldLineBridgeError(
+                "C# bridge reported success but the Python session could not find the feature",
+                bridge,
+            )
+        validation["backend"] = "csharp-pia"
+        validation["bridge"] = bridge
+        return _assert_feature(model, feature, feature_name), validation
+    except HoldLineBridgeError as exc:
+        attempts.append({
+            "api": "C# ISimpleFilletFeatureData2.HoldLines",
+            "backend": "csharp-pia",
+            "error": str(exc),
+            "evidence": exc.evidence,
+            "created": False,
+        })
+    if not unsafe_hold_line_probe_enabled():
+        validation["attempts"] = attempts
+        raise HoldLineInteropBlockedError(attempts)
+    feature = None
+    hold_line_values = (
+        ("tuple", (hold_line,)),
+        ("list", [hold_line]),
+        ("dispatch_safearray", _dispatch_array((hold_line,))),
+        ("variant_safearray", _variant_array((hold_line,))),
+    )
+    for top_label, top in (("inner", inner_top), ("outer", outer_top)):
+        for value_label, hold_line_value in hold_line_values:
+            try:
+                model.ClearSelection2(True)
+                if (
+                    not top.Select2(False, 2)
+                    or not side.Select2(True, 4)
+                    or not hold_line.Select2(True, 8)
+                ):
+                    raise RuntimeError("Could not select the face sets or hold line")
+                data = model.FeatureManager.CreateDefinition(SW_FM_FILLET)
+                if data is None:
+                    raise RuntimeError("CreateDefinition returned None for the hold line fillet")
+                data = _typed_feature_data(data, "ISimpleFilletFeatureData2")
+                if not data.Initialize(SW_SIMPLE_FACE):
+                    raise RuntimeError("Hold line FeatureData initialization failed")
+                data.ConicTypeForCrossSectionProfile = SW_PROFILE_CIRCULAR
+                data.SetFaces(SW_FACE_SET_1, _dispatch_array((top,)))
+                data.SetFaces(SW_FACE_SET_2, _dispatch_array((side,)))
+                data.HoldLines = hold_line_value
+                hold_line_count = int(data.GetHoldLineCount())
+                if hold_line_count == 1:
+                    feature = model.FeatureManager.CreateFeature(data)
+                attempts.append({
+                    "api": "ISimpleFilletFeatureData2.HoldLines",
+                    "top_face": top_label,
+                    "encoding": value_label,
+                    "hold_line_count": hold_line_count,
+                    "created": feature is not None,
+                })
+            except Exception as exc:
+                attempts.append({
+                    "api": "ISimpleFilletFeatureData2.HoldLines",
+                    "top_face": top_label,
+                    "encoding": value_label,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "created": False,
+                })
+            if feature is not None:
+                break
+        if feature is not None:
+            break
+    for top_label, top in (() if feature is not None else (("inner", inner_top), ("outer", outer_top))):
+        for face_order, faces in (("top-side", (top, side)), ("side-top", (side, top))):
+            for tangent_hold_line in (False, True):
+                for direction in (0, 2048, 4096, 2048 + 4096):
+                    model.ClearSelection2(True)
+                    if (
+                        not faces[0].Select2(False, 2)
+                        or not faces[1].Select2(True, 4)
+                        or not hold_line.Select2(True, 8)
+                    ):
+                        raise RuntimeError("Could not select the face sets or hold line")
+                    options = direction
+                    if tangent_hold_line:
+                        options += SW_FILLET_USE_TANGENT_HOLD_LINE
+                    if spec.propagate_tangent:
+                        options += SW_FILLET_PROPAGATE
+                    feature = model.FeatureManager.FeatureFillet3(
+                        options,
+                        0.0,
+                        0.0,
+                        0.0,
+                        SW_SIMPLE_FACE,
+                        SW_OVERFLOW_DEFAULT,
+                        SW_PROFILE_CIRCULAR,
+                        None, None, None, None, None, None, None,
+                    )
+                    attempts.append({
+                        "api": "IFeatureManager.FeatureFillet3",
+                        "top_face": top_label,
+                        "face_order": face_order,
+                        "tangent_hold_line": tangent_hold_line,
+                        "options": options,
+                        "created": feature is not None,
+                    })
+                    if feature is not None:
+                        break
+                if feature is not None:
+                    break
+            if feature is not None:
+                break
+        if feature is not None:
+            break
+    if feature is not None:
+        validation["selected_attempt"] = attempts[-1]
+    validation["attempts"] = attempts
+    if feature is None:
+        raise HoldLineInteropBlockedError(attempts)
+    return _assert_feature(model, feature, "Advanced_Hold_Line_Fillet"), validation
+
+
 def _create_surface_combo(model):
     """Create a G2 blend from a plane to a cylinder."""
     spec = SurfaceCombinationSpec(radius=3.0, curvature_continuous=True)
@@ -506,6 +748,7 @@ def _create_width_width_chamfer(model):
 BUILDERS: Mapping[str, tuple[tuple[float, float, float], Callable[[Any], tuple[Any, dict[str, Any]]]]] = {
     "variable": ((60.0, 30.0, 16.0), _create_variable),
     "face": ((60.0, 30.0, 16.0), _create_face),
+    "hold_line": ((60.0, 50.0, 16.0), _create_hold_line),
     "surface_combo": ((30.0, 30.0, 20.0), _create_surface_combo),
     "full_round": ((60.0, 12.0, 12.0), _create_full_round),
     "setback": ((60.0, 40.0, 18.0), _create_setback),
@@ -529,7 +772,7 @@ def _feature_data_evidence(feature, kind: str, model=None) -> dict[str, Any]:
         evidence["selection_access"] = False
     for name in (
         "Type", "DefaultRadius", "FilletEdgeCount", "GetControlPointsCount",
-        "GetSetbackVerticesCount", "CurvatureContinuous",
+        "GetSetbackVerticesCount", "GetHoldLineCount", "CurvatureContinuous",
     ):
         try:
             value = get_com_member(data, name)
@@ -586,6 +829,11 @@ def _evidence_passes(kind: str, evidence: Mapping[str, Any]) -> bool:
         )
     if kind == "face":
         return int(evidence.get("Type") or -1) == SW_SIMPLE_FACE
+    if kind == "hold_line":
+        return (
+            int(evidence.get("Type") or -1) == SW_SIMPLE_FACE
+            and int(evidence.get("GetHoldLineCount") or 0) == 1
+        )
     if kind == "surface_combo":
         return (
             int(evidence.get("Type") or -1) == SW_SIMPLE_FACE
@@ -615,7 +863,7 @@ def _verify_one(session: SolidWorksSession, kind: str, output_dir: Path) -> dict
             _create_cylinder(model, radius_mm=size[0] / 2.0, height_mm=size[2], name=f"Base_{kind}")
         else:
             _create_box(model, *size, name=f"Base_{kind}")
-        feature, validation = builder(model)
+        feature, validation = builder(model, session.sw) if kind == "hold_line" else builder(model)
         set_document_appearance(model, "silver")
         _hide_review_helpers(model)
         model.ViewZoomtofit2()
@@ -737,13 +985,16 @@ def main() -> int:
                     capability["runtime"] = _verify_one(session, kind, args.output_dir)
                     capability["status"] = capability["runtime"]["status"]
                 except Exception as exc:
-                    capability["status"] = "failed"
+                    status = "blocked" if isinstance(exc, HoldLineInteropBlockedError) else "failed"
+                    capability["status"] = status
                     capability["runtime"] = {
-                        "status": "failed",
+                        "status": status,
                         "error_type": type(exc).__name__,
                         "error": str(exc),
                         "traceback": traceback.format_exc(),
                     }
+                    if isinstance(exc, HoldLineInteropBlockedError):
+                        capability["runtime"]["attempts"] = exc.attempts
         finally:
             session.quit_owned_instance()
     report_path = args.output_dir / "advanced_fillet_capabilities.json"

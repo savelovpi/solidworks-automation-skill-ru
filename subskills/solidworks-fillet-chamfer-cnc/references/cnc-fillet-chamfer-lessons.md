@@ -19,5 +19,6 @@ Strict mode preserves the requested size. Progressive mode can try a finite sequ
 | Setback | Match three distances to the three incident edges and check each distance against its edge length. |
 | G2 transition | Identify both surface types and verify curvature continuity in the feature definition. |
 | Two-distance chamfer | Check type 2 and both distances. Confirm which side receives each distance. |
+| HoldLine | Face sets use marks 2 and 4 and the line uses mark 8. Require a hold line count of one. Keep the known unstable bridge disabled and report a blocked result where evidence is missing. |
 
 For the [reference bracket](../examples/open_source_corner_bracket_case.json), check the source digest before import. Expect one solid, 40 faces and 98 edges. Locate exactly one straight edge using its endpoints and length. Check the 0.2 and 0.4 mm chamfer distances. The reference target after treatment is 41 faces, 101 edges and 66 vertices. Compare the rebuilt and reopened topology and inspect previews. A nonempty STEP export alone does not establish round-trip geometry fidelity.

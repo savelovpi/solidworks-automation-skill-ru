@@ -13,8 +13,4 @@ python scripts/verify_open_source_complex_case.py --source local-bracket.step
 
 The mount dry run checks parameters and produces an operation plan. The bracket check reads an explicitly supplied local file of at most 64 MiB. It compares SHA-256 with the [reference manifest](examples/open_source_corner_bracket_case.json) and prints source evidence without saving a copy. The reference STEP is not bundled. The manifest preserves the FreeCAD-library contributor, license, source path and revision.
 
-Native verification is a separate manual operation. It requires a new output directory and explicit opt-in for the reference bracket. Interface checks alone cannot prove that a fillet, chamfer or export succeeded.
-
-## Advanced edge checks
-
-The [verifier](scripts/verify_advanced_fillets.py) checks six feature types against local SOLIDWORKS interface definitions. The supported modes are `variable`, `face`, `surface_combo`, `full_round`, `setback` and `width_width_chamfer`. The [verification notes](references/cnc-fillet-chamfer-lessons.md) describe what to inspect when a human reviewer runs a separate, approved native test.
+Native verification is a separate manual operation. It requires a new output directory and explicit opt-in for the reference bracket. Interface checks alone cannot prove that a fillet, chamfer or export succeeded. The HoldLine sources on this branch are archived. The Python entry points refuse compilation and execution, including legacy opt-ins. Never run these sources against a CAD session.

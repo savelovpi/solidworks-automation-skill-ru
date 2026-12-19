@@ -1,6 +1,6 @@
 """Offline validation and API checks for advanced SOLIDWORKS edge treatments.
 
-Check variable-radius, face, curvature-continuous, full-round and setback
+Check variable, hold line, curvature-continuous, full-round and setback
 fillets and two-distance chamfers using only local type library metadata.
 """
 
@@ -15,6 +15,7 @@ from typing import Any, Iterable, Mapping
 ADVANCED_KINDS = (
     "variable",
     "face",
+    "hold_line",
     "surface_combo",
     "full_round",
     "setback",
@@ -33,6 +34,15 @@ REQUIRED_INTERFACES: Mapping[str, Mapping[str, tuple[str, ...]]] = {
     "face": {
         "IFeatureManager": ("CreateDefinition", "CreateFeature"),
         "ISimpleFilletFeatureData2": ("Initialize", "SetFaces"),
+    },
+    "hold_line": {
+        "IFeatureManager": ("CreateDefinition", "CreateFeature"),
+        "ISimpleFilletFeatureData2": (
+            "Initialize",
+            "SetFaces",
+            "HoldLines",
+            "GetHoldLineCount",
+        ),
     },
     "surface_combo": {
         "IFeatureManager": ("CreateDefinition", "CreateFeature"),
@@ -78,6 +88,16 @@ class FaceFilletSpec:
     radius: float = 4.0
     propagate_tangent: bool = False
     overflow: str = "default"
+
+
+@dataclass(frozen=True)
+class HoldLineFilletSpec:
+    """Two face sets with one or more hold lines."""
+
+    radius: float = 4.0
+    hold_line_count: int = 1
+    tangent_hold_line: bool = False
+    propagate_tangent: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,6 +190,32 @@ def validate_face_spec(spec: FaceFilletSpec, *, clearance_mm: float) -> dict[str
     if spec.overflow not in {"default", "keep_edge", "keep_surface"}:
         raise ValueError("Invalid overflow setting")
     return {"status": "pass", "kind": "face", "radius_mm": radius}
+
+
+def validate_hold_line_spec(
+    spec: HoldLineFilletSpec,
+    *,
+    clearance_mm: float,
+    available_hold_lines: int,
+) -> dict[str, Any]:
+    """Check hold line count and face clearance."""
+    radius = _finite_positive("radius", spec.radius)
+    clearance = _finite_positive("clearance_mm", clearance_mm)
+    requested = int(spec.hold_line_count)
+    available = int(available_hold_lines)
+    if requested <= 0:
+        raise ValueError("hold_line_count must be a positive integer")
+    if available != requested:
+        raise ValueError("Hold line count must match the request")
+    if radius >= clearance:
+        raise ValueError("Hold line radius must be smaller than the available clearance")
+    return {
+        "status": "pass",
+        "kind": "hold_line",
+        "radius_mm": radius,
+        "hold_line_count": requested,
+        "tangent_hold_line": bool(spec.tangent_hold_line),
+    }
 
 
 def validate_surface_combination_spec(

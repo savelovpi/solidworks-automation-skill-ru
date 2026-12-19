@@ -1,0 +1,3 @@
+LIBRARY "SwAutomation.NativeHoldLineBridge"
+EXPORTS
+    RunPreparedHoldLine

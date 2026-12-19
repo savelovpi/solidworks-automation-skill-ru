@@ -59,6 +59,18 @@
         "Native access cannot supply missing licenses, add-ins or data unavailable through the API."
       ]
     },
+    "solidworks-swbasic": {
+      "language": "SWBasic/VBA",
+      "runtime": "solidworks_main_thread_macro",
+      "suitable_for": [
+        "Running a diagnostic on the SOLIDWORKS main thread",
+        "Minimal reproductions and compatibility checks"
+      ],
+      "limitations": [
+        "Cannot call pointer interfaces restricted to unmanaged C++.",
+        "Difficult to maintain for large automation workflows."
+      ]
+    },
     "local-python": {
       "language": "Python",
       "runtime": "local_process",
@@ -167,6 +179,28 @@
       "notes": [
         "Prefer the corresponding Automation method without the I prefix or an alternative such as CreateMassProperty. Reserve C++ for cases that require raw pointer semantics."
       ]
+    },
+    {
+      "id": "fillet_hold_lines_exact",
+      "label": "Native ISetHoldLines for hold line fillets",
+      "capability_ids": [
+        "holes_and_finishing"
+      ],
+      "candidates": [
+        {
+          "backend": "solidworks-native-cpp",
+          "semantics": "exact_native",
+          "priority": 10
+        }
+      ],
+      "diagnostic_backends": [
+        "solidworks-swbasic",
+        "solidworks-csharp-pia"
+      ],
+      "blocked_revisions": {
+        "34.1.1": "Upstream tests on SOLIDWORKS 2026 SP1.1 covered Python, C# PIA, SWBasic and native C++. Native ISetHoldLines still caused a host fault. Automated writes are blocked."
+      },
+      "review_required": true
     },
     {
       "id": "solidworks_configuration_family",
@@ -493,7 +527,7 @@
       ],
       "limitations": [
         "Upstream issue 82 reported a through-hole failure after reopening a part on SOLIDWORKS 2024 build 32.5.0. Reproduction on that build remains pending. A passing 2026 test cannot resolve the 2024 report.",
-        "Record the specification, count and location of each hole and slot. Upstream 2026 SP1.1 tests covered a variable fillet with three intermediate points, face, full-round and setback fillets, a plane-to-cylinder G2 blend and a 2/4 mm two-distance chamfer. Thread testing covered ISO metric pilot holes and Metric Tap threads. Review Hole Wizard, external, imperial and pipe threads and tapping process details separately."
+        "Record the specification, count and location of each hole and slot. Upstream 2026 SP1.1 tests covered a variable fillet with three intermediate points, face, full-round and setback fillets, a plane-to-cylinder G2 blend and a 2/4 mm two-distance chamfer. Native ISetHoldLines remains blocked after host faults across multiple API implementations. Thread testing covered ISO metric pilot holes and Metric Tap threads. Review Hole Wizard, external, imperial and pipe threads and tapping process details separately."
       ],
       "allowed_modes": [
         "interactive",
